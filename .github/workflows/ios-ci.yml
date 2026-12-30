@@ -29,7 +29,7 @@ defaults:
 
 jobs:
   build-and-test:
-    runs-on: xcode-27
+    runs-on: macos-latest
     permissions:
       contents: write
     steps:
