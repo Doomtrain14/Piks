@@ -1,0 +1,24 @@
+# Keep server out of the public monorepo (hosted separately)
+/server/
+
+# Nested repo leftovers (if present locally)
+**/.git.bak/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
+
+# Android build artifacts (also covered under android/.gitignore)
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# iOS build artifacts (also covered under ios/.gitignore)
+*.ipa
+*.dSYM.zip
+*.dSYM
