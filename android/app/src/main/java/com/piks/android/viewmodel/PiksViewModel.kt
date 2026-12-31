@@ -57,6 +57,7 @@ import com.piks.android.data.upload.LocalCleanupScanResult
 import com.piks.android.data.upload.LocalCleanupSummary
 import com.piks.android.data.upload.ReclaimableLocalItem
 import com.piks.android.data.upload.UploadWorkerDiagnostic
+import com.piks.android.media.FaceClusteringEngine
 import com.piks.android.media.MediaCacheStats
 import com.piks.android.media.SmartSearchHit
 import com.piks.android.media.MemoriesHelper
@@ -76,6 +77,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -255,6 +259,11 @@ data class MainUiState(
     val placesItems: List<MediaItem> = emptyList(),
     val placesLoading: Boolean = false,
 
+    /** Pull-to-refresh on Library -> People is looking for unscanned photos. */
+    val peopleRefreshing: Boolean = false,
+    /** Photos of the person that is open in Library, or that matches the search. See `loadPersonPhotos`. */
+    val personPhotos: Map<String, MediaItem> = emptyMap(),
+
     val passwordPrompt: PasswordPromptRequest? = null,
     val passwordPromptError: String? = null,
     val passwordPromptSubmitting: Boolean = false,
@@ -315,6 +324,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     val albumGridColumns = container.settingsStore.albumGridColumnsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, 3)
 
+    val peopleGridColumns = container.settingsStore.peopleGridColumnsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsStore.DEFAULT_PEOPLE_GRID_COLUMNS)
+
     val roundedGridCorners = container.settingsStore.roundedGridCornersFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
@@ -364,6 +376,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     private val smartSearchItemCache = LinkedHashMap<String, MediaItem>()
     private var smartSearchJob: Job? = null
+    private var peopleReconcileJob: Job? = null
+    private var personPhotosJob: Job? = null
+    private var lastPeopleReconcileMs: Long = 0L
 
     private val _cacheStats = MutableStateFlow(MediaCacheStats(0L, 0L, 0))
     val cacheStats: StateFlow<MediaCacheStats> = _cacheStats.asStateFlow()
@@ -433,6 +448,12 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 if (_state.value.user != null) {
                     refreshLibrary()
                 }
+            }
+        }
+        viewModelScope.launch {
+            // Replacing the cover of someone whose cover photo was deleted needs decrypted thumbnails
+            container.vaultManager.status.collect { status ->
+                if (status == VaultStatus.UNLOCKED) container.faceClustering.retryMissingCovers()
             }
         }
         container.smartSearch.onModelReady = {
@@ -673,6 +694,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         if (prevItems != null && prevTotal != null && _state.value.section != NavSection.TRASH) {
             _state.update { it.copy(items = prevItems, totalCount = prevTotal) }
         }
+        onMediaRestored(ids)
         viewModelScope.launch {
             try {
                 container.api.bulkMediaAction(ids, "restore")
@@ -686,6 +708,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     refreshUserProfile()
                 }
             } catch (e: Exception) {
+                onMediaTrashed(ids)
                 showToast(e.message ?: "Failed to undo")
                 refreshLibrary()
             }
@@ -1229,6 +1252,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             container.smartSearch.stopIndexing()
             container.faceClustering.clearAll(alsoClearServer = false)
             smartSearchJob?.cancel()
+            peopleReconcileJob?.cancel()
+            personPhotosJob?.cancel()
+            lastPeopleReconcileMs = 0L
             smartSearchItemCache.clear()
             stopNotificationPolling()
             container.uploadScheduler.cancelActiveUploads()
@@ -1356,6 +1382,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 }
             }
         }
+    }
+
+    fun setPeopleGridColumns(columns: Int) {
+        viewModelScope.launch { container.settingsStore.setPeopleGridColumns(columns) }
     }
 
     fun setLiquidGlassEnabled(enabled: Boolean) {
@@ -1921,8 +1951,11 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             NavSection.LIBRARY -> {
                 loadPlaces()
                 loadDeviceFolders()
+                container.faceClustering.retryMissingCovers()
+                reconcilePeopleWithServer()
             }
             NavSection.SEARCH -> {
+                reconcilePeopleWithServer()
                 if (_state.value.searchQuery.isNotBlank()) {
                     triggerImmediateSmartSearch()
                     fetchMediaPage(null)
@@ -2023,32 +2056,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
         fetchMediaPage(null, debounceMs = 220L)
         searchRecordJob?.cancel()
-        smartSearchJob?.cancel()
-        if (clean.isNotEmpty() && smartSearchEnabled.value) {
-            smartSearchJob = viewModelScope.launch {
-                delay(240L)
-                val hits = container.smartSearch.search(clean)
-                val knownIds = _state.value.items.map { it.id }.toHashSet().apply { addAll(smartSearchItemCache.keys) }
-                val missing = hits.map { it.mediaId }.filter { it !in knownIds }.take(24)
-                val fetched = LinkedHashMap<String, MediaItem>(smartSearchItemCache)
-                for (mid in missing) {
-                    val item = runCatching { container.api.getMedia(mid) }.getOrNull() ?: continue
-                    smartSearchItemCache[item.id] = item
-                    fetched[item.id] = item
-                    if (item.isEncrypted && container.vaultManager.isUnlocked()) {
-                        container.vaultManager.warmDecryptedMetadata(listOf(item))
-                    }
-                }
-                if (_state.value.searchQuery.trim() == clean) {
-                    _state.update { cur ->
-                        cur.copy(
-                            smartSearchHits = hits,
-                            smartSearchExtraItems = fetched,
-                        )
-                    }
-                }
-            }
-        }
+        startSmartSearch(clean, debounceMs = 240L)
         if (clean.length >= 2) {
             searchRecordJob = viewModelScope.launch {
                 delay(900L)
@@ -2063,29 +2071,110 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         if (clean.length >= 2) {
             viewModelScope.launch { container.settingsStore.recordRecentSearch(clean) }
         }
-        if (smartSearchEnabled.value) {
-            smartSearchJob?.cancel()
-            smartSearchJob = viewModelScope.launch {
-                val hits = container.smartSearch.search(clean)
-                val knownIds = _state.value.items.map { it.id }.toHashSet().apply { addAll(smartSearchItemCache.keys) }
-                val missing = hits.map { it.mediaId }.filter { it !in knownIds }.take(24)
-                val fetched = LinkedHashMap<String, MediaItem>(smartSearchItemCache)
-                for (mid in missing) {
-                    val item = runCatching { container.api.getMedia(mid) }.getOrNull() ?: continue
-                    smartSearchItemCache[item.id] = item
-                    fetched[item.id] = item
-                    if (item.isEncrypted && container.vaultManager.isUnlocked()) {
-                        container.vaultManager.warmDecryptedMetadata(listOf(item))
+        startSmartSearch(clean)
+    }
+
+    /** Runs Smart Search for [query] and loads the matching items this device has not seen yet. */
+    private fun startSmartSearch(query: String, debounceMs: Long = 0L) {
+        smartSearchJob?.cancel()
+        if (query.isEmpty() || !smartSearchEnabled.value) return
+        smartSearchJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            val people = container.faceClustering
+            val hits = container.smartSearch.search(query, excludeIds = people.unavailableMediaIds())
+            val knownIds = _state.value.items.map { it.id }.toHashSet().apply { addAll(smartSearchItemCache.keys) }
+            val goneIds = ArrayList<String>()
+            for (mediaId in hits.map { it.mediaId }.filter { it !in knownIds }.take(24)) {
+                val item = try {
+                    container.api.getMedia(mediaId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ApiException) {
+                    if (e.status == 404) goneIds += mediaId
+                    continue
+                } catch (_: Exception) {
+                    continue
+                }
+                if (!item.deletedAt.isNullOrBlank()) {
+                    goneIds += mediaId
+                    continue
+                }
+                smartSearchItemCache[item.id] = item
+                if (item.isEncrypted && container.vaultManager.isUnlocked()) {
+                    container.vaultManager.warmDecryptedMetadata(listOf(item))
+                }
+            }
+            // Deleted on another device: hide them from People as well
+            if (goneIds.isNotEmpty()) people.markMediaTrashed(goneIds)
+            if (_state.value.searchQuery.trim() != query) return@launch
+            val unavailable = people.unavailableMediaIds()
+            _state.update { cur ->
+                cur.copy(
+                    smartSearchHits = hits.filterNot { it.mediaId in unavailable },
+                    smartSearchExtraItems = smartSearchItemCache.filterKeys { it !in unavailable },
+                )
+            }
+        }
+    }
+
+    /**
+     * Fills [MainUiState.personPhotos] with a person's photos: at once with those seen this session, then with
+     * the rest from the server. Otherwise only photos in the list loaded last would show up for them.
+     */
+    fun loadPersonPhotos(mediaIds: Collection<String>) {
+        personPhotosJob?.cancel()
+        val wanted = mediaIds.toSet()
+        val people = container.faceClustering
+        fun publish() = _state.update { cur ->
+            val listed = (cur.items + cur.placesItems)
+                .filter { it.id in wanted && it.deletedAt.isNullOrBlank() }
+                .associateBy { it.id }
+            val found = LinkedHashMap<String, MediaItem>()
+            for (id in wanted) (listed[id] ?: smartSearchItemCache[id])?.let { found[id] = it }
+            cur.copy(personPhotos = found)
+        }
+        fun missing(): List<String> {
+            val loaded = _state.value.personPhotos
+            val unavailable = people.unavailableMediaIds()
+            return wanted.filter { it !in loaded && it !in unavailable }
+        }
+        publish()
+        if (missing().isEmpty()) return
+        personPhotosJob = viewModelScope.launch {
+            try {
+                // Going through the library page by page is quicker than asking for many photos one at a time
+                if (missing().size > 40) {
+                    var cursor: String? = null
+                    for (page in 0 until 40) {
+                        val res = container.api.listMedia(cursor = cursor, limit = 250)
+                        res.items.forEach { if (it.deletedAt.isNullOrBlank()) smartSearchItemCache[it.id] = it }
+                        publish()
+                        cursor = res.nextCursor
+                        if (cursor.isNullOrBlank() || res.items.isEmpty() || missing().isEmpty()) break
                     }
                 }
-                if (_state.value.searchQuery.trim() == clean) {
-                    _state.update { cur ->
-                        cur.copy(
-                            smartSearchHits = hits,
-                            smartSearchExtraItems = fetched,
-                        )
+                val goneIds = ArrayList<String>()
+                for (batch in missing().takeLast(300).chunked(6)) {
+                    coroutineScope {
+                        batch.map { id ->
+                            async {
+                                val item = try {
+                                    container.api.getMedia(id)
+                                } catch (e: ApiException) {
+                                    if (e.status == 404) goneIds += id
+                                    return@async
+                                }
+                                if (item.deletedAt.isNullOrBlank()) smartSearchItemCache[id] = item else goneIds += id
+                            }
+                        }.awaitAll()
                     }
+                    publish()
                 }
+                if (goneIds.isNotEmpty()) people.markMediaTrashed(goneIds)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Offline: the photos already loaded stay visible
             }
         }
     }
@@ -2152,7 +2241,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 cursor = next
             }
             if (allItems.isEmpty()) {
-                allItems.addAll(smartSearchItemCache.values.filter { !it.isVideo || it.hasThumb })
+                val unavailable = container.faceClustering.unavailableMediaIds()
+                allItems.addAll(
+                    smartSearchItemCache.values.filter { (!it.isVideo || it.hasThumb) && it.id !in unavailable },
+                )
             }
             container.smartSearch.indexLibrary(allItems)
         }
@@ -2390,7 +2482,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     viewModelScope.launch { container.vaultManager.warmDecryptedMetadata(encItems) }
                 }
             }
-            res.items.forEach { smartSearchItemCache[it.id] = it }
+            if (s.section != NavSection.TRASH) {
+                res.items.forEach { if (it.deletedAt.isNullOrBlank()) smartSearchItemCache[it.id] = it }
+            }
             if (cursor == null && s.searchQuery.isBlank() && smartSearchEnabled.value && s.section != NavSection.TRASH) {
                 if (container.smartSearch.areModelsPresent()) {
                     container.smartSearch.indexLibrary(res.items)
@@ -2924,9 +3018,202 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    // --- Keeping People & Search in step with deletions ---
+
+    /** Call whenever items go to Trash, so People, its counts and Search drop them right away. */
+    private fun onMediaTrashed(ids: Collection<String>) {
+        container.faceClustering.markMediaTrashed(ids)
+        hideFromLoadedResults(ids.toSet())
+    }
+
+    private fun onMediaRestored(ids: Collection<String>) {
+        container.faceClustering.markMediaRestored(ids)
+        when (_state.value.section) {
+            NavSection.SEARCH -> startSmartSearch(_state.value.searchQuery.trim())
+            NavSection.LIBRARY -> loadPlaces()
+            NavSection.PHOTOS -> loadMemories()
+            else -> Unit
+        }
+    }
+
+    /** Call only once the server has confirmed a permanent delete: this forgets the photos' faces for good. */
+    private fun onMediaPurged(ids: Collection<String>) {
+        container.faceClustering.purgeMedia(ids)
+        ids.forEach { smartSearchItemCache.remove(it) }
+        hideFromLoadedResults(ids.toSet())
+        viewModelScope.launch { container.smartSearch.removeFromIndex(ids) }
+    }
+
+    private fun hideFromLoadedResults(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        _state.update { cur ->
+            cur.copy(
+                smartSearchHits = cur.smartSearchHits.filterNot { it.mediaId in ids },
+                smartSearchExtraItems = cur.smartSearchExtraItems - ids,
+                placesItems = cur.placesItems.filterNot { it.id in ids },
+                memories = cur.memories.mapNotNull { group ->
+                    val left = group.items.filterNot { it.id in ids }
+                    if (left.isEmpty()) null else group.copy(items = left)
+                },
+            )
+        }
+    }
+
+    /**
+     * Hides people whose photos were deleted on another device or by an earlier version of the app,
+     * and brings back those whose photos were restored. Nothing is erased here.
+     */
+    private fun reconcilePeopleWithServer() {
+        if (peopleReconcileJob?.isActive == true) return
+        if (System.currentTimeMillis() - lastPeopleReconcileMs < 60_000L) return
+        peopleReconcileJob = viewModelScope.launch { reconcilePeopleNow() }
+    }
+
+    private suspend fun reconcilePeopleNow() {
+        val people = container.faceClustering
+        val snapshot = people.availabilitySnapshot()
+        val idsToCheck = (snapshot.mediaIds + snapshot.trashed).distinct()
+        if (idsToCheck.isEmpty()) return
+        try {
+            val existing = existingMediaIds(idsToCheck)
+            val trash = loadTrashIds()
+            val missing = ArrayList<String>()
+            val unconfirmed = ArrayList<String>()
+            for (id in snapshot.mediaIds) {
+                when {
+                    id in snapshot.trashed -> Unit
+                    id in trash.ids -> missing += id
+                    id !in existing -> unconfirmed += id
+                }
+            }
+            // The list above may leave out photos shared by others, so ask about each one before hiding it
+            for (batch in unconfirmed.take(400).chunked(6)) {
+                missing += coroutineScope {
+                    batch.map { id -> async { id.takeIf { isDeletedOnServer(it) } } }.awaitAll()
+                }.filterNotNull()
+            }
+            val restored = if (trash.complete) {
+                snapshot.trashed.filter { it in existing && it !in trash.ids }
+            } else {
+                emptyList()
+            }
+            if (people.applyServerAvailability(missing, restored, snapshot.revision)) {
+                hideFromLoadedResults(missing.toSet())
+            }
+            lastPeopleReconcileMs = System.currentTimeMillis()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Offline or an older server; tried again next time
+        }
+    }
+
+    private suspend fun isDeletedOnServer(mediaId: String): Boolean = try {
+        !container.api.getMedia(mediaId).deletedAt.isNullOrBlank()
+    } catch (e: ApiException) {
+        e.status == 404
+    }
+
+    private suspend fun existingMediaIds(ids: List<String>): Set<String> {
+        val existing = HashSet<String>()
+        for (chunk in ids.chunked(500)) existing += container.api.checkMediaExists(chunk)
+        return existing
+    }
+
+    private class TrashListing(val ids: Set<String>, val complete: Boolean)
+
+    private suspend fun loadTrashIds(): TrashListing {
+        val ids = HashSet<String>()
+        var cursor: String? = null
+        repeat(40) {
+            val page = container.api.listMedia(cursor = cursor, limit = 250, trash = true)
+            page.items.forEach { ids += it.id }
+            cursor = page.nextCursor
+            if (cursor.isNullOrBlank() || page.items.isEmpty()) return TrashListing(ids, complete = true)
+        }
+        return TrashListing(ids, complete = false)
+    }
+
+    /** After emptying Trash: forgets exactly the photos the server no longer has (some may have failed). */
+    private fun onTrashEmptied() {
+        viewModelScope.launch {
+            reconcilePeopleNow()
+            val trashed = container.faceClustering.trashedMediaIds().toList()
+            if (trashed.isEmpty()) return@launch
+            try {
+                val trash = loadTrashIds()
+                if (!trash.complete) return@launch
+                val existing = existingMediaIds(trashed)
+                val gone = trashed.filter { it !in trash.ids && it !in existing }
+                if (gone.isNotEmpty()) onMediaPurged(gone)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // They stay hidden as trashed; erased the next time Trash is emptied
+            }
+        }
+    }
+
+    /**
+     * Pull-to-refresh on Library -> People: finds photos no scan has looked at yet, and checks whether
+     * unnamed groups are the same person. Named people are left as they are.
+     */
+    fun refreshPeople() {
+        if (_state.value.peopleRefreshing) return
+        val people = container.faceClustering
+        people.prepareForRefresh()
+        if (people.isScanActive) {
+            showToast("Already looking for new faces…")
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(peopleRefreshing = true) }
+            try {
+                reconcilePeopleNow()
+                val vaultLocked = !container.vaultManager.isUnlocked()
+                val unscanned = LinkedHashMap<String, MediaItem>()
+                var lockedCount = 0
+                fun collect(items: List<MediaItem>) {
+                    for (item in people.unscannedItems(items)) {
+                        if (item.isEncrypted && vaultLocked) lockedCount++ else unscanned[item.id] = item
+                    }
+                }
+                var offline = false
+                var cursor: String? = null
+                for (page in 0 until 40) {
+                    val res = try {
+                        container.api.listMedia(cursor = cursor, limit = 250)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        offline = true
+                        break
+                    }
+                    res.items.forEach { if (it.deletedAt.isNullOrBlank()) smartSearchItemCache[it.id] = it }
+                    collect(res.items)
+                    cursor = res.nextCursor
+                    if (cursor.isNullOrBlank() || res.items.isEmpty()) break
+                    if (unscanned.size > FaceClusteringEngine.MAX_ITEMS_PER_SCAN) break
+                }
+                people.scanLibrary(unscanned.values.toList())
+                when {
+                    unscanned.size > FaceClusteringEngine.MAX_ITEMS_PER_SCAN ->
+                        showToast("Checking the newest ${FaceClusteringEngine.MAX_ITEMS_PER_SCAN} photos. Pull down again later for the rest.")
+                    unscanned.isNotEmpty() -> Unit // The page header shows the progress
+                    offline -> showToast("Couldn't reach the server to look for new photos")
+                    lockedCount > 0 -> showToast("Unlock your Vault to check encrypted photos for faces")
+                    else -> showToast("No new photos to check")
+                }
+            } finally {
+                _state.update { it.copy(peopleRefreshing = false) }
+            }
+        }
+    }
+
     private fun onItemRemoved(id: String, permanent: Boolean) {
         val prevItems = _state.value.items
         val prevTotal = _state.value.totalCount
+        if (permanent) onMediaPurged(listOf(id)) else onMediaTrashed(listOf(id))
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(listOf(id)) }
         }
@@ -2941,11 +3228,6 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 cur.copy(
                     items = nextList,
                     customLightboxItems = nextCustom?.takeIf { it.isNotEmpty() },
-                    memories = cur.memories.mapNotNull { g ->
-                        val filtered = g.items.filterNot { it.id == id }
-                        if (filtered.isEmpty()) null else g.copy(items = filtered)
-                    },
-                    placesItems = cur.placesItems.filterNot { it.id == id },
                     lightboxIndex = nextLb,
                     totalCount = maxOf(0, cur.totalCount - 1),
                 )
@@ -2968,14 +3250,18 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             try {
                 container.api.bulkMediaAction(listOf(item.id), "restore")
+                onMediaRestored(listOf(item.id))
                 _state.update { cur ->
+                    val remaining = cur.items.filterNot { it.id == item.id }
                     cur.copy(
-                        items = cur.items.filterNot { it.id == item.id },
+                        items = remaining,
+                        totalCount = (cur.totalCount - (cur.items.size - remaining.size)).coerceAtLeast(0),
                         lightboxIndex = null,
                     )
                 }
                 showToast("Restored to library")
                 loadAlbums()
+                refreshUserProfile()
             } catch (e: Exception) {
                 showToast(e.message ?: "Restore failed")
             }
@@ -3028,6 +3314,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         confirmLabel = if (action == "delete_permanent") "Delete forever" else "Move to Trash",
                         onVerify = { pw ->
                             container.api.bulkMediaAction(ids, action, pw)
+                            if (action == "trash") onMediaTrashed(ids) else onMediaPurged(ids)
                             if (isDelete) {
                                 withContext(Dispatchers.IO) {
                                     runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(ids) }
@@ -3070,6 +3357,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         } else {
             _state.update(::applyOptimistic)
         }
+        when (action) {
+            "trash" -> onMediaTrashed(ids)
+            "restore" -> onMediaRestored(ids)
+        }
         if (action == "trash") {
             showUndoToast(
                 message = toastLabel(),
@@ -3083,6 +3374,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             try {
                 container.api.bulkMediaAction(ids, action, vaultUnlocked = unlocked)
+                if (action == "delete_permanent") onMediaPurged(ids)
                 if (isDelete) {
                     withContext(Dispatchers.IO) {
                         runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(ids) }
@@ -3094,6 +3386,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 }
             } catch (e: Exception) {
                 _state.update { it.copy(items = prevItems, totalCount = prevTotal) }
+                when (action) {
+                    "trash" -> onMediaRestored(ids)
+                    "restore" -> onMediaTrashed(ids)
+                }
                 showToast(e.message ?: "Action failed")
             }
         }
@@ -3122,6 +3418,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     val job = container.api.getEmptyTrashStatus()
                     if (job == null) {
                         _state.update { it.copy(emptyTrashJob = null) }
+                        onTrashEmptied()
                         refreshLibrary()
                         break
                     }
@@ -3140,6 +3437,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                             showToast(job.error ?: "Failed to empty trash")
                         }
                         _state.update { it.copy(emptyTrashJob = null) }
+                        onTrashEmptied()
                         refreshLibrary()
                         break
                     }
@@ -3182,6 +3480,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             val freedPart = if (job.freedBytes > 0L) " · Freed ${FormatUtils.formatBytes(job.freedBytes)}" else ""
             showToast("Deleted ${job.deleted} ${if (job.deleted == 1) "item" else "items"} permanently$freedPart")
             _state.update { it.copy(emptyTrashJob = null) }
+            onTrashEmptied()
             animateTrashEmptyClear {
                 refreshLibrary()
             }
@@ -3207,6 +3506,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     // Fallback for older servers without /trash/empty/start
                     try {
                         val res = container.api.emptyTrash(vaultUnlocked = unlocked)
+                        onTrashEmptied()
                         showToast("Deleted ${res.deleted} items permanently")
                         refreshLibrary()
                     } catch (legacyErr: Exception) {
@@ -3243,6 +3543,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         } catch (e: ApiException) {
                             if (e.status == 404) {
                                 val res = container.api.emptyTrash(pw)
+                                onTrashEmptied()
                                 showToast("Deleted ${res.deleted} items permanently")
                                 refreshLibrary()
                             } else {
@@ -4451,12 +4752,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 vaultUnlocked = container.vaultManager.isUnlocked(),
             )
             val idSet = ids.toSet()
-            _state.update {
-                it.copy(
-                    items = it.items.filterNot { m -> m.id in idSet },
-                    placesItems = it.placesItems.filterNot { m -> m.id in idSet },
-                )
-            }
+            onMediaTrashed(ids)
+            _state.update { it.copy(items = it.items.filterNot { m -> m.id in idSet }) }
             showToast("Moved ${ids.size} ${if (ids.size == 1) "item" else "items"} to Trash")
             refreshUserProfile()
             true

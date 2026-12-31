@@ -1002,6 +1002,26 @@ public final class PiksDatabase: @unchecked Sendable {
         lock.unlock()
     }
 
+    public func deleteSearchIndex(mediaIds: [String]) {
+        guard !mediaIds.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        var offset = 0
+        while offset < mediaIds.count {
+            let batch = Array(mediaIds[offset..<min(offset + 400, mediaIds.count)])
+            offset += batch.count
+            let placeholders = batch.map { _ in "?" }.joined(separator: ",")
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM search_index WHERE mediaId IN (\(placeholders));", -1, &stmt, nil) == SQLITE_OK {
+                for (idx, id) in batch.enumerated() {
+                    bindText(stmt, Int32(idx + 1), id)
+                }
+                sqlite3_step(stmt)
+                sqlite3_finalize(stmt)
+            }
+        }
+    }
+
     public func clearSearchIndex() {
         lock.lock()
         exec("DELETE FROM search_index;")

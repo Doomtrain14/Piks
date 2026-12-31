@@ -15,6 +15,7 @@ import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.PiksApiClient
 import com.piks.android.data.prefs.FaceGroupingStrictness
 import com.piks.android.data.prefs.SettingsStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +38,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 @Serializable
 data class PersonCluster(
@@ -54,6 +54,11 @@ data class PersonCluster(
     val faceKeys: List<String> = emptyList(),
     /** Media IDs explicitly removed by the user ("Not this person") so they never re-attach wrongly. */
     val rejectedMediaIds: List<String> = emptyList(),
+    /** Photo the cover was cropped from (null for covers saved before this was recorded). */
+    val coverMediaId: String? = null,
+    /** Stand-in cover from another photo, shown while the main cover's photo is in Trash. */
+    val altCropPath: String? = null,
+    val altCoverMediaId: String? = null,
 ) {
     val photoCount: Int get() = mediaIds.size
 }
@@ -71,6 +76,8 @@ private data class SyncedPersonRecord(
     val upperEmbedding: List<Float> = emptyList(),
     val customCover: Boolean = false,
     val cropJpegB64: String? = null,
+    /** Optional; older versions leave it out and ignore it. */
+    val coverMediaId: String? = null,
 )
 
 @Serializable
@@ -85,6 +92,14 @@ private data class PersistedPeopleStore(
     val version: Int = 1,
     val scannedMediaIds: List<String> = emptyList(),
     val clusters: List<PersonCluster> = emptyList(),
+    val availability: MediaAvailabilityLedger = MediaAvailabilityLedger(),
+)
+
+/** What People currently refers to, for checking against the server. */
+data class PeopleAvailabilitySnapshot(
+    val mediaIds: List<String>,
+    val trashed: Set<String>,
+    val revision: Int,
 )
 
 data class SuggestedPersonMatch(
@@ -134,6 +149,29 @@ class FaceClusteringEngine(
     private val clusters = ArrayList<PersonCluster>()
     private var scanJob: Job? = null
 
+    /**
+     * Photos in Trash or deleted for good. `clusters` keeps trashed photos so a restore brings the
+     * person back with their name; `state.people` only ever shows what is still in the library.
+     */
+    private var ledger = MediaAvailabilityLedger()
+    private var localRevision = 0
+
+    /** Items whose thumbnail could not be loaded (locked vault, offline); retried after an unlock or refresh. */
+    private val unreadableIds = HashSet<String>()
+    private var lastScanWasUnlocked = false
+    private var regroupUnnamedRequested = false
+
+    /** People whose cover photo was deleted and has no replacement yet: shown with a placeholder. */
+    private val coverMissingIds = HashSet<String>()
+
+    /** Already tried since photos last changed, so a failure (offline, locked vault) is not repeated in a loop. */
+    private val coverAttemptedIds = HashSet<String>()
+    private var coverWorkRunning = false
+    private val storeLock = Any()
+
+    @Volatile
+    private var storeLoaded = false
+
     private val faceDetector by lazy {
         // ACCURATE mode + landmarks filters out most non-human toy/figurine/cartoon false positives
         val opts = FaceDetectorOptions.Builder()
@@ -159,31 +197,51 @@ class FaceClusteringEngine(
     }
 
     private fun loadPersistedStore() {
-        if (!storeFile.exists()) return
+        val deletedBeforeLoad = readPersistedStore()
+        storeLoaded = true
+        if (deletedBeforeLoad) savePersistedStore()
+    }
+
+    /** Returns true when something was deleted or restored before loading finished, so it still needs saving. */
+    private fun readPersistedStore(): Boolean {
+        val hasEarlyMarks = synchronized(this) { localRevision != 0 }
+        if (!storeFile.exists()) return hasEarlyMarks
+        var needsSave = hasEarlyMarks
         runCatching {
             val data = json.decodeFromString(PersistedPeopleStore.serializer(), storeFile.readText())
             var removedCrops: List<String> = emptyList()
             synchronized(this) {
+                needsSave = localRevision != 0
+                ledger = data.availability.mergedWith(ledger)
                 scannedIds.clear()
                 scannedIds.addAll(data.scannedMediaIds)
                 clusters.clear()
                 for (cl in data.clusters) {
                     if (cl.mediaIds.isEmpty()) continue
                     val resolved = resolveExistingCropPath(cl.cropPath) ?: continue
-                    clusters += if (resolved != cl.cropPath) cl.copy(cropPath = resolved) else cl
+                    clusters += cl.copy(
+                        cropPath = resolved,
+                        altCropPath = cl.altCropPath?.let { resolveExistingCropPath(it) },
+                    ).withoutDeleted(ledger.purged, ledger) ?: continue
                 }
                 removedCrops = enforceNamedFaceExclusivityLocked()
+                // Replacements need the network and the vault, so wait for `retryMissingCovers`
+                clusters.filter { it.needsReplacementCover(ledger) }.forEach {
+                    coverMissingIds += it.id
+                    coverAttemptedIds += it.id
+                }
             }
             removedCrops.forEach { safeDeleteUnusedCrop(it) }
             publishPeople()
         }
+        return needsSave
     }
 
     private fun safeDeleteUnusedCrop(path: String) {
         val targetName = File(path).name
         if (targetName.isBlank()) return
         val stillUsed = synchronized(this) {
-            clusters.any { File(it.cropPath).name == targetName }
+            clusters.any { cl -> cl.cropFiles.any { File(it).name == targetName } }
         }
         if (!stillUsed) {
             runCatching { File(path).delete() }
@@ -192,17 +250,23 @@ class FaceClusteringEngine(
     }
 
     private fun savePersistedStore() {
-        val snapshot = synchronized(this) {
-            PersistedPeopleStore(
-                version = 1,
-                scannedMediaIds = scannedIds.toList(),
-                clusters = clusters.toList(),
-            )
-        }
-        runCatching {
-            val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
-            tmp.writeText(json.encodeToString(snapshot))
-            tmp.renameTo(storeFile)
+        // Saving before the saved people are loaded would replace them with an empty list
+        if (!storeLoaded) return
+        // Snapshot and write under one lock so an older snapshot can never overwrite a newer one
+        synchronized(storeLock) {
+            val snapshot = synchronized(this) {
+                PersistedPeopleStore(
+                    version = 1,
+                    scannedMediaIds = scannedIds.toList(),
+                    clusters = clusters.toList(),
+                    availability = ledger,
+                )
+            }
+            runCatching {
+                val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
+                tmp.writeText(json.encodeToString(snapshot))
+                tmp.renameTo(storeFile)
+            }
         }
     }
 
@@ -269,15 +333,217 @@ class FaceClusteringEngine(
     }
 
     private fun publishPeople() {
-        val (sorted, suggestions) = synchronized(this) {
-            val s = clusters.sortedWith(
+        // Published while holding the lock so an older list can never replace a newer one
+        synchronized(this) {
+            val sorted = clusters.mapNotNull { it.visible(ledger, coverMissing = it.id in coverMissingIds) }.sortedWith(
                 compareByDescending<PersonCluster> { it.name.isNotBlank() }
                     .thenByDescending { it.mediaIds.size }
                     .thenBy { it.name.lowercase() },
             )
-            s to computeSuggestionsLocked(s)
+            val suggestions = computeSuggestionsLocked(sorted)
+            _state.update { it.copy(people = sorted, suggestionsByUnnamedId = suggestions) }
         }
-        _state.update { it.copy(people = sorted, suggestionsByUnnamedId = suggestions) }
+        refreshCovers()
+    }
+
+    // --- Deleted & restored photos ---
+
+    /** Every media ID that is in Trash or deleted, for hiding cached copies elsewhere (Search). */
+    fun unavailableMediaIds(): Set<String> = synchronized(this) { ledger.unavailable }
+
+    fun trashedMediaIds(): Set<String> = synchronized(this) { ledger.trashed }
+
+    fun markMediaTrashed(ids: Collection<String>) = updateAvailability { it.markTrashed(ids) }
+
+    fun markMediaRestored(ids: Collection<String>) = updateAvailability { it.markRestored(ids) }
+
+    private fun updateAvailability(change: (MediaAvailabilityLedger) -> MediaAvailabilityLedger) {
+        synchronized(this) {
+            // Counts even when nothing changes: the user acted, so a server check already under way is out of date
+            localRevision++
+            if (!applyLedgerLocked(change(ledger))) return
+        }
+        publishAndSaveAsync()
+    }
+
+    private fun applyLedgerLocked(next: MediaAvailabilityLedger): Boolean {
+        if (next === ledger) return false
+        ledger = next
+        coverAttemptedIds.clear()
+        return true
+    }
+
+    private fun publishAndSaveAsync() {
+        scope.launch(Dispatchers.Default) {
+            publishPeople()
+            withContext(Dispatchers.IO) { savePersistedStore() }
+        }
+    }
+
+    /**
+     * Photos deleted for good: forgets their faces, drops people with nothing left, and updates the
+     * synced copy. The IDs stay on record so an older synced copy cannot add them back.
+     */
+    fun purgeMedia(ids: Collection<String>) {
+        val gone = ids.toSet()
+        val cropsToDelete = ArrayList<String>()
+        var namedPeopleChanged = false
+        synchronized(this) {
+            localRevision++
+            if (!applyLedgerLocked(ledger.markPurged(gone))) return
+            scannedIds.removeAll(gone)
+            unreadableIds.removeAll(gone)
+            val iter = clusters.listIterator()
+            while (iter.hasNext()) {
+                val before = iter.next()
+                val after = before.withoutDeleted(gone, ledger)
+                if (after === before) continue
+                if (before.name.isNotBlank()) namedPeopleChanged = true
+                cropsToDelete += before.cropFiles - after?.cropFiles.orEmpty().toSet()
+                if (after == null) iter.remove() else iter.set(after)
+            }
+        }
+        scope.launch(Dispatchers.Default) {
+            publishPeople()
+            withContext(Dispatchers.IO) {
+                cropsToDelete.forEach { safeDeleteUnusedCrop(it) }
+                savePersistedStore()
+            }
+            if (namedPeopleChanged) pushToServer()
+        }
+    }
+
+    /**
+     * Pass `revision` back to [applyServerAvailability] so a check that raced with a delete or
+     * restore made on this device is ignored.
+     */
+    fun availabilitySnapshot(): PeopleAvailabilitySnapshot = synchronized(this) {
+        PeopleAvailabilitySnapshot(
+            mediaIds = clusters.flatMap { it.mediaIds }.distinct(),
+            trashed = ledger.trashed,
+            revision = localRevision,
+        )
+    }
+
+    /**
+     * Applies deletes and restores made elsewhere. Only ever hides or shows; it never erases anyone.
+     * Returns false when the result was ignored because something changed on this device meanwhile.
+     */
+    fun applyServerAvailability(missing: Collection<String>, live: Collection<String>, revision: Int): Boolean {
+        synchronized(this) {
+            if (localRevision != revision) return false
+            if (!applyLedgerLocked(ledger.markTrashed(missing).markRestored(live))) return true
+        }
+        publishAndSaveAsync()
+        return true
+    }
+
+    /** Tries again to replace covers whose photo was deleted (after a vault unlock or coming back online). */
+    fun retryMissingCovers() {
+        synchronized(this) { coverAttemptedIds.clear() }
+        refreshCovers()
+    }
+
+    private fun nextPersonNeedingCoverLocked(): PersonCluster? =
+        clusters.firstOrNull { it.id !in coverAttemptedIds && it.needsReplacementCover(ledger) }
+
+    private fun refreshCovers() {
+        synchronized(this) {
+            if (coverWorkRunning || nextPersonNeedingCoverLocked() == null) return
+            coverWorkRunning = true
+        }
+        scope.launch(Dispatchers.Default) {
+            while (true) {
+                val person = synchronized(this@FaceClusteringEngine) {
+                    nextPersonNeedingCoverLocked().also { if (it == null) coverWorkRunning = false }
+                } ?: break
+                val replaced = try {
+                    makeReplacementCover(person)
+                } catch (e: CancellationException) {
+                    synchronized(this@FaceClusteringEngine) { coverWorkRunning = false }
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                if (!replaced) {
+                    synchronized(this@FaceClusteringEngine) {
+                        coverMissingIds += person.id
+                        coverAttemptedIds += person.id
+                    }
+                }
+                publishPeople()
+            }
+        }
+    }
+
+    private suspend fun makeReplacementCover(person: PersonCluster): Boolean {
+        val candidates = synchronized(this) { ledger.live(person.mediaIds) }.takeLast(6).asReversed()
+        for (mediaId in candidates) {
+            val item = try {
+                api.getMedia(mediaId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                continue
+            }
+            if (!item.deletedAt.isNullOrBlank()) {
+                markMediaTrashed(listOf(mediaId))
+                continue
+            }
+            val bmp = smartSearch.loadDecryptedThumbnail(item) ?: continue
+            val file = File(cropsDir, "alt_${person.id}_${System.currentTimeMillis()}.jpg")
+            try {
+                val crop = matchingFaceCrop(bmp, person) ?: continue
+                try {
+                    FileOutputStream(file).use { out -> crop.compress(Bitmap.CompressFormat.JPEG, 88, out) }
+                } finally {
+                    crop.recycle()
+                }
+            } finally {
+                bmp.recycle()
+            }
+            var unusedFile: String? = file.absolutePath
+            val saved = synchronized(this) {
+                val idx = clusters.indexOfFirst { it.id == person.id }
+                if (idx < 0 || !ledger.isLive(mediaId)) {
+                    false
+                } else {
+                    unusedFile = clusters[idx].altCropPath
+                    clusters[idx] = clusters[idx].copy(altCropPath = file.absolutePath, altCoverMediaId = mediaId)
+                    coverMissingIds -= person.id
+                    true
+                }
+            }
+            unusedFile?.let { runCatching { File(it).delete() } }
+            if (saved) {
+                savePersistedStore()
+                return true
+            }
+        }
+        return false
+    }
+
+    /** Crops the face in a photo that belongs to [person] (the closest match when there are several). */
+    private suspend fun matchingFaceCrop(bitmap: Bitmap, person: PersonCluster): Bitmap? {
+        val rects = detectFaceRects(bitmap)
+        if (rects.size == 1) return cropFaceWithPadding(bitmap, rects.first())
+        val exemplars = person.exemplars.ifEmpty { listOf(person.embedding) }
+        var best: Bitmap? = null
+        var bestScore = -2f
+        for (rect in rects.take(6)) {
+            val crop = cropFaceWithPadding(bitmap, rect) ?: continue
+            val vec = (if (person.embeddingKind == "clip") smartSearch.encodeFaceCropEmbedding(crop) else null)
+                ?: computeColorStructureDescriptor(crop)
+            val score = exemplars.filter { it.size == vec.size }.maxOfOrNull { cosine(vec, it) } ?: -1f
+            if (score > bestScore) {
+                best?.recycle()
+                best = crop
+                bestScore = score
+            } else {
+                crop.recycle()
+            }
+        }
+        return best
     }
 
     /**
@@ -305,7 +571,7 @@ class FaceClusteringEngine(
                         .map { fk -> fk.substringBefore('@') }
                         .distinct()
                     if (remainingMediaIds.isEmpty()) {
-                        cropsToDelete += c.cropPath
+                        cropsToDelete += c.cropFiles
                         it.remove()
                     } else {
                         it.set(c.copy(mediaIds = remainingMediaIds, faceKeys = remainingKeys))
@@ -337,7 +603,7 @@ class FaceClusteringEngine(
                 }
                 if (remainingMedia.size != c.mediaIds.size) {
                     if (remainingMedia.isEmpty()) {
-                        cropsToDelete += c.cropPath
+                        cropsToDelete += c.cropFiles
                         it.remove()
                     } else {
                         it.set(c.copy(mediaIds = remainingMedia))
@@ -364,11 +630,7 @@ class FaceClusteringEngine(
         if (named.name.isBlank()) return emptyList()
 
         val kind = named.embeddingKind
-        val baseFull = when (strictness) {
-            FaceGroupingStrictness.STRICT -> if (kind == "clip") 0.83f else 0.91f
-            FaceGroupingStrictness.BALANCED -> if (kind == "clip") 0.78f else 0.88f
-            FaceGroupingStrictness.RELAXED -> if (kind == "clip") 0.73f else 0.84f
-        }
+        val baseFull = fullMatchThreshold(strictness, kind)
         val guidedThresh = baseFull - 0.025f
         val overlapThresh = baseFull - 0.06f
         val allowUpper = matchAccessories || strictness == FaceGroupingStrictness.RELAXED
@@ -420,7 +682,7 @@ class FaceClusteringEngine(
                         named.upperEmbedding.ifEmpty { u.upperEmbedding }
                     },
                 )
-                if (u.cropPath != named.cropPath) cropsToDelete += u.cropPath
+                cropsToDelete += u.cropFiles.filter { it != named.cropPath }
                 toRemove += i
             }
         }
@@ -471,13 +733,17 @@ class FaceClusteringEngine(
                 } else {
                     target.embedding
                 }
-                val preferCurrentCover = !target.customCover && current.customCover
+                // The target can be someone hidden because all their photos are in Trash
+                val targetCoverIsGone = !target.canShowMainCover(ledger) && current.canShowMainCover(ledger)
+                val preferCurrentCover = (!target.customCover && current.customCover) || targetCoverIsGone
                 val chosenCrop = if (preferCurrentCover) current.cropPath else target.cropPath
                 val droppedCrop = if (preferCurrentCover) target.cropPath else current.cropPath
+                current.altCropPath?.let { cropsToDelete += it }
                 val merged = target.copy(
                     name = trimmed,
                     cropPath = chosenCrop,
-                    customCover = target.customCover || current.customCover,
+                    coverMediaId = if (preferCurrentCover) current.coverOrigin() else target.coverMediaId,
+                    customCover = if (preferCurrentCover) current.customCover else target.customCover,
                     mediaIds = mergedMedia,
                     faceKeys = (target.faceKeys + current.faceKeys).distinct(),
                     rejectedMediaIds = (target.rejectedMediaIds + current.rejectedMediaIds)
@@ -502,6 +768,7 @@ class FaceClusteringEngine(
                 cropsToDelete += enforceNamedFaceExclusivityLocked()
                 result = clusters.firstOrNull { it.id == finalId } ?: result
             }
+            result = result?.let { it.visible(ledger, coverMissing = it.id in coverMissingIds) ?: it }
         }
         val namedIdForAsync = result?.id
         scope.launch(Dispatchers.IO) {
@@ -577,7 +844,7 @@ class FaceClusteringEngine(
         }
 
         var updatedSource: PersonCluster? = null
-        var removedSourceCrop: String? = null
+        var removedSourceCrops: List<String> = emptyList()
         var usedCropFile = false
 
         synchronized(this@FaceClusteringEngine) {
@@ -590,7 +857,7 @@ class FaceClusteringEngine(
             val nextRejected = (src.rejectedMediaIds + mediaId).distinct()
 
             if (remainingMedia.isEmpty() && src.name.isBlank()) {
-                removedSourceCrop = src.cropPath
+                removedSourceCrops = src.cropFiles
                 clusters.removeAt(srcIdx)
             } else {
                 val nextSrc = src.copy(
@@ -599,7 +866,7 @@ class FaceClusteringEngine(
                     rejectedMediaIds = nextRejected,
                 )
                 clusters[srcIdx] = nextSrc
-                updatedSource = nextSrc
+                updatedSource = nextSrc.visible(ledger, coverMissing = nextSrc.id in coverMissingIds)
             }
 
             if (hasTarget) {
@@ -643,6 +910,7 @@ class FaceClusteringEngine(
                         embedding = vec,
                         embeddingKind = if (extractedVec != null) extractedKind else src.embeddingKind,
                         exemplars = listOf(vec),
+                        coverMediaId = mediaId,
                     )
                 }
             }
@@ -651,7 +919,7 @@ class FaceClusteringEngine(
         if (!usedCropFile) {
             extractedCropFile?.let { runCatching { it.delete() } }
         }
-        removedSourceCrop?.let { runCatching { File(it).delete() } }
+        removedSourceCrops.forEach { runCatching { File(it).delete() } }
         savePersistedStore()
         publishPeople()
         pushToServer()
@@ -681,7 +949,12 @@ class FaceClusteringEngine(
             var mergedAny = false
             synchronized(this@FaceClusteringEngine) {
                 for (rec in payload.people) {
-                    if (rec.name.isBlank() || rec.mediaIds.isEmpty()) continue
+                    if (rec.name.isBlank()) continue
+                    // Photos deleted for good on this device stay gone even if the synced copy is older
+                    val recMediaIds = ledger.withoutPurged(rec.mediaIds)
+                    if (recMediaIds.isEmpty()) continue
+                    val recFaceKeys = rec.faceKeys.filterNot { it.substringBefore('@') in ledger.purged }
+                    val recCoverIsLive = rec.coverMediaId?.let { ledger.isLive(it) } ?: true
                     val existingIdx = clusters.indexOfFirst {
                         it.id == rec.id || (it.name.isNotBlank() && it.name.equals(rec.name, ignoreCase = true))
                     }
@@ -697,9 +970,9 @@ class FaceClusteringEngine(
                     }
                     if (existingIdx >= 0) {
                         val local = clusters[existingIdx]
-                        val mergedMedia = (local.mediaIds + rec.mediaIds).distinct()
+                        val mergedMedia = (local.mediaIds + recMediaIds).distinct()
                             .filterNot { it in local.rejectedMediaIds || it in rec.rejectedMediaIds }
-                        val mergedKeys = (local.faceKeys + rec.faceKeys).distinct()
+                        val mergedKeys = (local.faceKeys + recFaceKeys).distinct()
                         val mergedRej = (local.rejectedMediaIds + rec.rejectedMediaIds).distinct()
                         val sameKind = local.embeddingKind == rec.embeddingKind && local.embedding.size == rec.embedding.size && rec.embedding.isNotEmpty()
                         val mergedEx = if (sameKind) {
@@ -712,17 +985,13 @@ class FaceClusteringEngine(
                         } else {
                             local.exemplars
                         }
-                        val nextCrop = if (!local.customCover && rec.customCover) {
-                            restoreCropFile() ?: local.cropPath
-                        } else if (!File(local.cropPath).exists()) {
-                            restoreCropFile() ?: local.cropPath
-                        } else {
-                            local.cropPath
-                        }
+                        val takesCustomCover = !local.customCover && rec.customCover && recCoverIsLive
+                        val restoredCrop = if (takesCustomCover || !File(local.cropPath).exists()) restoreCropFile() else null
                         clusters[existingIdx] = local.copy(
                             name = local.name.ifBlank { rec.name },
-                            cropPath = nextCrop,
-                            customCover = local.customCover || rec.customCover,
+                            cropPath = restoredCrop ?: local.cropPath,
+                            coverMediaId = if (restoredCrop != null) rec.coverMediaId else local.coverMediaId,
+                            customCover = local.customCover || takesCustomCover,
                             mediaIds = mergedMedia,
                             faceKeys = mergedKeys,
                             rejectedMediaIds = mergedRej,
@@ -735,9 +1004,10 @@ class FaceClusteringEngine(
                             id = rec.id,
                             name = rec.name,
                             cropPath = restored,
-                            mediaIds = rec.mediaIds,
-                            faceKeys = rec.faceKeys,
+                            mediaIds = recMediaIds,
+                            faceKeys = recFaceKeys,
                             rejectedMediaIds = rec.rejectedMediaIds,
+                            coverMediaId = rec.coverMediaId,
                             embedding = rec.embedding,
                             embeddingKind = rec.embeddingKind,
                             exemplars = rec.exemplars.ifEmpty { if (rec.embedding.isNotEmpty()) listOf(rec.embedding) else emptyList() },
@@ -768,9 +1038,17 @@ class FaceClusteringEngine(
         val mk = vaultManager.getMasterKeyCopy() ?: return@withContext
         try {
             val namedSnapshot = synchronized(this@FaceClusteringEngine) {
-                clusters.filter { it.name.isNotBlank() && it.mediaIds.isNotEmpty() }
+                // Trashed photos stay in the synced copy, so a restore on any device keeps the name
+                clusters.filter { it.name.isNotBlank() && it.mediaIds.isNotEmpty() }.take(120).map { p ->
+                    val alt = p.altCropPath
+                    if (alt != null && !p.canShowMainCover(ledger) && p.hasLiveAltCover(ledger)) {
+                        p.copy(cropPath = alt, coverMediaId = p.altCoverMediaId, customCover = false)
+                    } else {
+                        p.copy(coverMediaId = p.coverOrigin())
+                    }
+                }
             }
-            val records = namedSnapshot.take(120).map { p ->
+            val records = namedSnapshot.map { p ->
                 val cropB64 = runCatching {
                     val f = File(p.cropPath)
                     if (f.exists() && f.length() in 1..120_000L) {
@@ -791,6 +1069,7 @@ class FaceClusteringEngine(
                     upperEmbedding = p.upperEmbedding,
                     customCover = p.customCover,
                     cropJpegB64 = cropB64,
+                    coverMediaId = p.coverMediaId,
                 )
             }
             val payload = SyncedPeoplePayload(
@@ -834,20 +1113,25 @@ class FaceClusteringEngine(
             } finally {
                 if (chosenCrop !== bmp) chosenCrop.recycle()
             }
-            var oldCropToDelete: String? = null
+            var oldCropsToDelete: List<String> = emptyList()
             var updated: PersonCluster? = null
             synchronized(this@FaceClusteringEngine) {
                 val idx = clusters.indexOfFirst { it.id == personId }
                 if (idx >= 0) {
                     val cur = clusters[idx]
-                    oldCropToDelete = cur.cropPath
-                    updated = cur.copy(cropPath = newFile.absolutePath, customCover = true)
-                    clusters[idx] = updated!!
+                    oldCropsToDelete = cur.cropFiles.filter { it != newFile.absolutePath }
+                    val next = cur.copy(
+                        cropPath = newFile.absolutePath,
+                        coverMediaId = item.id,
+                        customCover = true,
+                        altCropPath = null,
+                        altCoverMediaId = null,
+                    )
+                    clusters[idx] = next
+                    updated = next.visible(ledger, coverMissing = false)
                 }
             }
-            if (oldCropToDelete != null && oldCropToDelete != newFile.absolutePath) {
-                runCatching { File(oldCropToDelete!!).delete() }
-            }
+            oldCropsToDelete.forEach { runCatching { File(it).delete() } }
             savePersistedStore()
             publishPeople()
             pushToServer()
@@ -873,18 +1157,80 @@ class FaceClusteringEngine(
             synchronized(this@FaceClusteringEngine) {
                 scannedIds.clear()
                 clusters.clear()
+                ledger = MediaAvailabilityLedger()
+                localRevision++
+                unreadableIds.clear()
+                coverMissingIds.clear()
+                coverAttemptedIds.clear()
+                regroupUnnamedRequested = false
+                _state.value = PeopleUiState()
             }
-            runCatching { storeFile.delete() }
+            synchronized(storeLock) { runCatching { storeFile.delete() } }
             runCatching { cropsDir.listFiles()?.forEach { it.delete() } }
             if (alsoClearServer) {
                 runCatching { api.deletePeopleSync() }
             }
-            _state.value = PeopleUiState()
         }
     }
 
+    /** True from the moment a scan is started, including while it is still syncing. */
+    val isScanActive: Boolean get() = scanJob?.isActive == true
+
+    /** Items no scan has looked at yet, leaving out anything in Trash. */
+    fun unscannedItems(items: List<MediaItem>): List<MediaItem> = synchronized(this) {
+        items.filter {
+            it.deletedAt.isNullOrBlank() && ledger.isLive(it.id) && it.id !in scannedIds && it.id !in unreadableIds
+        }
+    }
+
+    /**
+     * Call before a pull-to-refresh scan. The scan then also joins unnamed groups that turn out to be
+     * the same person, and tries photos and covers that could not be loaded earlier. Named people keep
+     * their name and every photo they already have; new photos of them can still be added.
+     */
+    fun prepareForRefresh() {
+        synchronized(this) {
+            regroupUnnamedRequested = true
+            unreadableIds.clear()
+        }
+        retryMissingCovers()
+    }
+
+    private fun fullMatchThreshold(strictness: FaceGroupingStrictness, kind: String): Float = when (strictness) {
+        FaceGroupingStrictness.STRICT -> if (kind == "clip") 0.83f else 0.91f
+        FaceGroupingStrictness.BALANCED -> if (kind == "clip") 0.78f else 0.88f
+        FaceGroupingStrictness.RELAXED -> if (kind == "clip") 0.73f else 0.84f
+    }
+
+    /** Returns true when any unnamed groups were joined. Never touches named people. */
+    private fun regroupUnnamedIfRequested(strictness: FaceGroupingStrictness): Boolean {
+        val people = synchronized(this) {
+            if (!regroupUnnamedRequested) return false
+            regroupUnnamedRequested = false
+            clusters.toList()
+        }
+        // Compared outside the lock; it can take a moment with many groups
+        val plan = PeopleGrouping.planUnnamedJoins(people) { kind -> fullMatchThreshold(strictness, kind) + 0.02f }
+        val cropsToDelete = ArrayList<String>()
+        var changed = false
+        synchronized(this) {
+            for (step in plan) {
+                // Skip anything the user named or changed in the meantime
+                val keep = clusters.firstOrNull { it.id == step.keepId && it.name.isBlank() } ?: continue
+                val join = clusters.firstOrNull { it.id == step.joinId && it.name.isBlank() } ?: continue
+                if (PeopleGrouping.sharesPhoto(keep, join)) continue
+                clusters[clusters.indexOf(keep)] = PeopleGrouping.joined(keep, join)
+                clusters.remove(join)
+                cropsToDelete += join.cropFiles
+                changed = true
+            }
+        }
+        cropsToDelete.forEach { safeDeleteUnusedCrop(it) }
+        return changed
+    }
+
     fun scanLibrary(items: List<MediaItem>, forceRescan: Boolean = false, preserveNamed: Boolean = true) {
-        if (items.isEmpty()) return
+        if (items.isEmpty() && synchronized(this) { !regroupUnnamedRequested }) return
         if (scanJob?.isActive == true && !forceRescan) return
         scanJob?.cancel()
         scanJob = scope.launch(Dispatchers.Default) {
@@ -906,9 +1252,10 @@ class FaceClusteringEngine(
                         clusters.clear()
                         clusters.addAll(namedAnchors)
                         for (anchor in namedAnchors) {
-                            keptCropNames.add(File(anchor.cropPath).name)
+                            anchor.cropFiles.forEach { keptCropNames.add(File(it).name) }
                         }
                         scannedIds.clear()
+                        unreadableIds.clear()
                     }
                     runCatching {
                         cropsDir.listFiles()?.forEach { f ->
@@ -922,18 +1269,23 @@ class FaceClusteringEngine(
                     synchronized(this@FaceClusteringEngine) {
                         clusters.clear()
                         scannedIds.clear()
+                        unreadableIds.clear()
                     }
                     runCatching { cropsDir.listFiles()?.forEach { it.delete() } }
                     runCatching { api.deletePeopleSync() }
                 }
             }
-            // Include BOTH photos AND videos (excluding anything in Trash)
-            val pending = synchronized(this@FaceClusteringEngine) {
-                items.filter { it.deletedAt.isNullOrBlank() && it.id !in scannedIds }.take(400)
+            synchronized(this@FaceClusteringEngine) {
+                val unlocked = vaultManager.isUnlocked()
+                if (unlocked && !lastScanWasUnlocked) unreadableIds.clear()
+                lastScanWasUnlocked = unlocked
             }
+            // Include BOTH photos AND videos (excluding anything in Trash)
+            val pending = unscannedItems(items).take(MAX_ITEMS_PER_SCAN)
             if (pending.isEmpty()) {
                 val removed = synchronized(this@FaceClusteringEngine) { enforceNamedFaceExclusivityLocked() }
                 removed.forEach { runCatching { File(it).delete() } }
+                if (regroupUnnamedIfRequested(strictness)) savePersistedStore()
                 publishPeople()
                 return@launch
             }
@@ -941,7 +1293,9 @@ class FaceClusteringEngine(
             try {
                 var done = 0
                 for (item in pending) {
-                    val bmp = smartSearch.loadDecryptedThumbnail(item)
+                    // May have been deleted since the scan started
+                    val stillInLibrary = synchronized(this@FaceClusteringEngine) { ledger.isLive(item.id) }
+                    val bmp = if (stillInLibrary) smartSearch.loadDecryptedThumbnail(item) else null
                     if (bmp != null) {
                         try {
                             val rects = detectFaceRects(bmp)
@@ -992,7 +1346,10 @@ class FaceClusteringEngine(
                             bmp.recycle()
                         }
                     }
-                    synchronized(this@FaceClusteringEngine) { scannedIds.add(item.id) }
+                    synchronized(this@FaceClusteringEngine) {
+                        // Not scanned if the thumbnail was unavailable (e.g. locked vault), so it is tried again later
+                        if (bmp != null) scannedIds.add(item.id) else if (stillInLibrary) unreadableIds.add(item.id)
+                    }
                     done++
                     if (done % 4 == 0 || done == pending.size) {
                         publishPeople()
@@ -1003,6 +1360,7 @@ class FaceClusteringEngine(
                 if (strictness == FaceGroupingStrictness.RELAXED) {
                     consolidateSimilarClusters(matchAccessories)
                 }
+                regroupUnnamedIfRequested(strictness)
                 val cleanupCrops = synchronized(this@FaceClusteringEngine) { enforceNamedFaceExclusivityLocked() }
                 cleanupCrops.forEach { runCatching { File(it).delete() } }
                 savePersistedStore()
@@ -1025,11 +1383,7 @@ class FaceClusteringEngine(
         strictness: FaceGroupingStrictness,
         matchAccessories: Boolean,
     ) {
-        val fullThresh = when (strictness) {
-            FaceGroupingStrictness.STRICT -> if (kind == "clip") 0.83f else 0.91f
-            FaceGroupingStrictness.BALANCED -> if (kind == "clip") 0.78f else 0.88f
-            FaceGroupingStrictness.RELAXED -> if (kind == "clip") 0.73f else 0.84f
-        }
+        val fullThresh = fullMatchThreshold(strictness, kind)
         // User-named people have richer verified exemplars, so allow a gentle guided margin
         val namedFullThresh = fullThresh - 0.02f
         val upperThresh = when (strictness) {
@@ -1078,6 +1432,9 @@ class FaceClusteringEngine(
         }
 
         synchronized(this) {
+            // Deleted for good while it was being scanned
+            if (mediaId in ledger.purged) return
+
             // If this exact face in this photo/video is already claimed by a named person, do not duplicate it
             val exactNamedOwnerIdx = clusters.indexOfFirst { it.name.isNotBlank() && faceKey in it.faceKeys }
             if (exactNamedOwnerIdx >= 0) return
@@ -1127,7 +1484,7 @@ class FaceClusteringEngine(
             }
         }.onSuccess {
             synchronized(this) {
-                if (clusters.any { it.name.isNotBlank() && faceKey in it.faceKeys }) {
+                if (mediaId in ledger.purged || clusters.any { it.name.isNotBlank() && faceKey in it.faceKeys }) {
                     runCatching { cropFile.delete() }
                     return@synchronized
                 }
@@ -1141,6 +1498,7 @@ class FaceClusteringEngine(
                     embeddingKind = kind,
                     exemplars = listOf(vec.toList()),
                     upperEmbedding = upperVec.toList(),
+                    coverMediaId = mediaId,
                 )
             }
         }
@@ -1205,35 +1563,6 @@ class FaceClusteringEngine(
                 }
             }
         }
-    }
-
-    private fun combineExemplars(
-        a: List<List<Float>>,
-        b: List<List<Float>>,
-        sameKind: Boolean,
-        maxCount: Int = 6,
-    ): List<List<Float>> {
-        if (!sameKind) return a.take(maxCount)
-        val out = a.take(maxCount).toMutableList()
-        for (vec in b) {
-            if (out.size >= maxCount) break
-            if (out.all { it.size == vec.size && cosineLists(it, vec) < 0.90f }) {
-                out.add(vec)
-            }
-        }
-        return out
-    }
-
-    private fun averageNormalized(a: List<Float>, b: List<Float>): List<Float> {
-        val out = FloatArray(a.size) { i -> (a[i] + b[i]) * 0.5f }
-        normalizeInPlace(out)
-        return out.toList()
-    }
-
-    private fun cosineLists(a: List<Float>, b: List<Float>): Float {
-        var dot = 0f
-        for (i in a.indices) dot += a[i] * b[i]
-        return dot
     }
 
     private suspend fun detectFaceRects(bitmap: Bitmap): List<Rect> = suspendCancellableCoroutine { cont ->
@@ -1503,12 +1832,8 @@ class FaceClusteringEngine(
         return dot
     }
 
-    private fun normalizeInPlace(v: FloatArray) {
-        var sumSq = 0f
-        for (x in v) sumSq += x * x
-        val norm = sqrt(sumSq.toDouble()).toFloat()
-        if (norm > 1e-6f) {
-            for (i in v.indices) v[i] /= norm
-        }
+    companion object {
+        /** Most items one scan looks at; the rest wait for the next scan or refresh. */
+        const val MAX_ITEMS_PER_SCAN = 400
     }
 }

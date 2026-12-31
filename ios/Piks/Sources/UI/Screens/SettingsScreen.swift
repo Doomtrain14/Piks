@@ -98,6 +98,8 @@ public struct SettingsScreen: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
+            // The gradient is see-through at the top; without this the sheet's own background shows there
+            .background(c.canvas)
             .ignoresSafeArea()
         )
         .onGeometryChange(for: CGFloat.self) { proxy in
@@ -110,10 +112,6 @@ public struct SettingsScreen: View {
             customHexInput = vm.settings.accentColorHex
             vm.refreshCacheStats()
             Task { await vm.scanLocalCleanup(clearSummary: false) }
-            if vm.pendingOpenSmartSearchSheet {
-                vm.pendingOpenSmartSearchSheet = false
-                showSmartSearchSheet = true
-            }
         }
         .onChange(of: avatarPickerItem) { _, picked in
             guard let picked else { return }

@@ -749,7 +749,6 @@ private struct LibraryPeopleSubView: View {
     @State private var fixingMediaItem: MediaItem? = nil
     @State private var fixNewName: String = ""
     @State private var fixingBusy = false
-    @State private var peopleCols: Int = 3
     @State private var gridWidth: CGFloat = 0
     @State private var lastPinchScale: CGFloat = 1.0
 
@@ -776,13 +775,39 @@ private struct LibraryPeopleSubView: View {
         withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
             vm.settings.setGridDensity(GridDensity.fromColumns(nextCols))
         }
+        Task { await vm.syncProfilePreferences() }
+    }
+
+    /// Face portrait, or a neutral placeholder while there is no cover from a photo still in the library.
+    @ViewBuilder
+    private func gridCover(_ person: PersonCluster, stroke: Color) -> some View {
+        if let img = UIImage(contentsOfFile: person.cropPath) {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFill()
+                .aspectRatio(1, contentMode: .fit)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(stroke, lineWidth: 1.5))
+        } else {
+            Circle()
+                .fill(c.surfaceSubtle)
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    Image(systemName: "person.fill")
+                        .font(.piks(26))
+                        .foregroundStyle(c.subtle)
+                }
+                .overlay(Circle().stroke(stroke, lineWidth: 1.5))
+        }
     }
 
     var body: some View {
         let fc = vm.container.faceClustering
-        // Always reflect live cluster updates (rename / custom cover) even while viewing a person
+        let peopleCols = vm.settings.peopleGridColumns
+        // Always reflect live cluster updates (rename / custom cover / deleted photos) even while viewing
+        // a person. Someone whose last photo was deleted is gone from the list, which closes their page.
         let activePerson: PersonCluster? = selectedPerson.flatMap { sel in
-            fc.people.first(where: { $0.id == sel.id }) ?? sel
+            fc.people.first(where: { $0.id == sel.id })
         }
         let peopleColIcon: String = {
             switch peopleCols {
@@ -872,7 +897,7 @@ private struct LibraryPeopleSubView: View {
                             let order = [3, 4, 2]
                             let idx = order.firstIndex(of: peopleCols) ?? 0
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
-                                peopleCols = order[(idx + 1) % order.count]
+                                vm.settings.setPeopleGridColumns(order[(idx + 1) % order.count])
                             }
                         } label: {
                             HStack(spacing: 3) {
@@ -887,30 +912,7 @@ private struct LibraryPeopleSubView: View {
                             .overlay(RoundedRectangle(cornerRadius: 7).stroke(c.border, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
-
-                        Button {
-                            PiksHaptics.tap()
-                            vm.requestOpenPeopleGroupingSettings()
-                        } label: {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.piks(15, weight: .semibold))
-                                .foregroundStyle(c.accent)
-                                .frame(width: 30, height: 30)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("People grouping settings")
-
-                        Button {
-                            PiksHaptics.tap()
-                            fc.scanLibrary(items: knownMedia, forceRescan: true)
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.piks(15, weight: .semibold))
-                                .foregroundStyle(c.accent)
-                                .frame(width: 30, height: 30)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(fc.scanning)
+                        .accessibilityLabel("Grid size, \(peopleCols) columns")
                     }
                 }
             }
@@ -921,8 +923,7 @@ private struct LibraryPeopleSubView: View {
 
             ZStack {
                 if let person = activePerson {
-                    let idSet = Set(person.mediaIds)
-                    let personPhotos = knownMedia.filter { idSet.contains($0.id) }
+                    let personPhotos = vm.loadedPhotos(of: person)
                     let cornerR: CGFloat = vm.settings.roundedGridCorners ? 8 : 0
                     let gap: CGFloat = personPhotoCols >= 5 ? 2 : 4
 
@@ -1132,6 +1133,7 @@ private struct LibraryPeopleSubView: View {
                         .padding(12)
                     }
                     .background(c.canvas)
+                    .task(id: person.id) { await vm.loadMissingPhotos(of: person) }
                     .simultaneousGesture(
                         MagnificationGesture()
                             .onChanged { scale in
@@ -1200,14 +1202,7 @@ private struct LibraryPeopleSubView: View {
                                                 }
                                             } label: {
                                                 VStack(spacing: 6) {
-                                                    if let img = UIImage(contentsOfFile: person.cropPath) {
-                                                        Image(uiImage: img)
-                                                            .resizable()
-                                                            .scaledToFill()
-                                                            .aspectRatio(1, contentMode: .fit)
-                                                            .clipShape(Circle())
-                                                            .overlay(Circle().stroke(c.accent.opacity(0.55), lineWidth: 1.5))
-                                                    }
+                                                    gridCover(person, stroke: c.accent.opacity(0.55))
                                                     Text(person.name)
                                                         .font(.piks(.caption, weight: .semibold))
                                                         .foregroundStyle(c.ink)
@@ -1254,19 +1249,7 @@ private struct LibraryPeopleSubView: View {
                                                     }
                                                 } label: {
                                                     VStack(spacing: 5) {
-                                                        if let img = UIImage(contentsOfFile: person.cropPath) {
-                                                            Image(uiImage: img)
-                                                                .resizable()
-                                                                .scaledToFill()
-                                                                .aspectRatio(1, contentMode: .fit)
-                                                                .clipShape(Circle())
-                                                                .overlay(
-                                                                    Circle().stroke(
-                                                                        suggestion != nil ? c.accent.opacity(0.65) : c.borderStrong,
-                                                                        lineWidth: 1.5
-                                                                    )
-                                                                )
-                                                        }
+                                                        gridCover(person, stroke: suggestion != nil ? c.accent.opacity(0.65) : c.borderStrong)
                                                         if let suggestion {
                                                             Text("Probably \(suggestion.name)?")
                                                                 .font(.piks(11.5, weight: .bold))
@@ -1325,6 +1308,12 @@ private struct LibraryPeopleSubView: View {
                         }
                         .padding(14)
                     }
+                    // Also lets an empty or short page be pulled down
+                    .scrollBounceBehavior(.always)
+                    .refreshable {
+                        // Its own task, because redrawing the page would cancel the refresh halfway
+                        await Task { await vm.refreshPeople() }.value
+                    }
                     .background(c.canvas)
                     .transition(
                         .asymmetric(
@@ -1337,6 +1326,13 @@ private struct LibraryPeopleSubView: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.86), value: activePerson?.id)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
+        .onChange(of: activePerson?.id) { old, id in
+            if id == nil {
+                fixMode = false
+                // After a rename that merges two people, the selection may already be on the other one
+                if selectedPerson?.id == old { selectedPerson = nil }
+            }
+        }
         .sheet(item: $fixingMediaItem) { item in
             let source = activePerson
             let otherNamed = vm.container.faceClustering.people.filter { p in
@@ -1502,8 +1498,7 @@ private struct LibraryPeopleSubView: View {
             .presentationDetents([.medium, .large])
         }
         .sheet(item: $coverPickerPerson) { target in
-            let idSet = Set(target.mediaIds)
-            let choices = knownMedia.filter { idSet.contains($0.id) }
+            let choices = vm.loadedPhotos(of: target)
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {

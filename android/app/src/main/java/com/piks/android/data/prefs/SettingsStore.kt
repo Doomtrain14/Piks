@@ -211,6 +211,11 @@ class SettingsStore(private val context: Context) {
         (prefs[KEY_ALBUM_GRID_COLUMNS] ?: 3).coerceIn(1, 4)
     }
 
+    /** Columns on Library -> People. Stays on this device (the server profile has no field for it). */
+    val peopleGridColumnsFlow: Flow<Int> = context.piksDataStore.data.map { prefs ->
+        (prefs[KEY_PEOPLE_GRID_COLUMNS] ?: DEFAULT_PEOPLE_GRID_COLUMNS).coerceIn(2, 4)
+    }
+
     val roundedGridCornersFlow: Flow<Boolean> = context.piksDataStore.data.map { prefs ->
         prefs[KEY_ROUNDED_GRID_CORNERS] ?: true
     }
@@ -356,6 +361,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAlbumGridColumns(columns: Int) {
         context.piksDataStore.edit { it[KEY_ALBUM_GRID_COLUMNS] = columns.coerceIn(1, 4) }
+    }
+
+    suspend fun setPeopleGridColumns(columns: Int) {
+        context.piksDataStore.edit { it[KEY_PEOPLE_GRID_COLUMNS] = columns.coerceIn(2, 4) }
     }
 
     suspend fun setRoundedGridCorners(rounded: Boolean) {
@@ -520,6 +529,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_MAP_THEME = stringPreferencesKey("map_theme")
         private val KEY_GRID_DENSITY = stringPreferencesKey("grid_density")
         private val KEY_ALBUM_GRID_COLUMNS = intPreferencesKey("album_grid_columns")
+        private val KEY_PEOPLE_GRID_COLUMNS = intPreferencesKey("people_grid_columns")
         private val KEY_ROUNDED_GRID_CORNERS = booleanPreferencesKey("rounded_grid_corners")
         private val KEY_LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
         private val KEY_FACE_GROUPING_STRICTNESS = stringPreferencesKey("face_grouping_strictness")
@@ -553,6 +563,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_SMART_SEARCH_LAST_SYNC = stringPreferencesKey("smart_search_last_sync_iso")
         private val KEY_MAX_SEARCH_INDEX_MB = intPreferencesKey("max_search_index_size_mb")
 
+        const val DEFAULT_PEOPLE_GRID_COLUMNS = 3
         const val DEFAULT_MAX_CACHE_MB = 2048
         const val DEFAULT_MAX_THUMB_CACHE_MB = 500
         const val DEFAULT_MAX_SEARCH_INDEX_MB = 50

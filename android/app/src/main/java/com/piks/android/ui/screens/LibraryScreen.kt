@@ -24,7 +24,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.Portrait
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.asImageBitmap
@@ -97,19 +96,22 @@ import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -155,7 +157,6 @@ import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksTextField
 import com.piks.android.ui.theme.PiksThemeColors
 import kotlinx.coroutines.launch
-import java.io.File
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.floor
@@ -245,7 +246,12 @@ fun LibraryScreen(
     localCleanupSummary: LocalCleanupSummary? = null,
     onAlbumGridColumnsChange: (Int) -> Unit = {},
     onGridDensityChange: (GridDensity) -> Unit = {},
-    onOpenSettings: () -> Unit = {},
+    peopleGridColumns: Int,
+    peopleRefreshing: Boolean,
+    onPeopleGridColumnsChange: (Int) -> Unit,
+    onRefreshPeople: () -> Unit,
+    personPhotoItems: Map<String, MediaItem>,
+    onLoadPersonPhotos: (PersonCluster) -> Unit,
     onRefreshDeviceFolders: () -> Unit,
     onOpenDeviceFolder: (DeviceMediaFolder) -> Unit,
     onToggleDeviceFolderAutoSync: (DeviceMediaFolder, Boolean) -> Unit,
@@ -278,6 +284,16 @@ fun LibraryScreen(
 
     LaunchedEffect(Unit) {
         onScanLocalCleanup(false)
+    }
+
+    // Keep an open person up to date (count, cover, name), and close them once none of their photos are left
+    LaunchedEffect(peopleState.people) {
+        val openId = selectedPerson?.id ?: return@LaunchedEffect
+        selectedPerson = faceClustering.state.value.people.firstOrNull { it.id == openId }
+    }
+
+    LaunchedEffect(selectedPerson?.id, selectedPerson?.mediaIds, allKnownItems) {
+        selectedPerson?.let(onLoadPersonPhotos)
     }
 
     // Trigger incremental on-device face clustering when entering Library with unlocked library items
@@ -365,7 +381,7 @@ fun LibraryScreen(
             LibraryPeopleSubView(
                 peopleState = peopleState,
                 selectedPerson = selectedPerson,
-                allKnownItems = allKnownItems,
+                personPhotoItems = personPhotoItems,
                 gridDensity = gridDensity,
                 roundedGridCorners = roundedGridCorners,
                 vaultUnlocked = vaultUnlocked,
@@ -404,11 +420,13 @@ fun LibraryScreen(
                     }
                     updated
                 },
-                onOpenGroupingSettings = onOpenSettings,
                 onDismissSuggestion = { unnamedId, namedId ->
                     faceClustering.dismissSuggestion(unnamedId, namedId)
                 },
-                onRescan = { faceClustering.scanLibrary(allKnownItems, forceRescan = true, preserveNamed = true) },
+                gridColumns = peopleGridColumns,
+                refreshing = peopleRefreshing,
+                onGridColumnsChange = onPeopleGridColumnsChange,
+                onRefresh = onRefreshPeople,
                 onOpenLightbox = onOpenLightbox,
                 onBack = {
                     if (selectedPerson != null) selectedPerson = null else subView = LibrarySubView.HOME
@@ -566,11 +584,10 @@ fun LibraryScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             if (person != null) {
-                                                AsyncImage(
-                                                    model = File(person.cropPath),
+                                                PersonFaceImage(
+                                                    cropPath = person.cropPath,
                                                     imageLoader = imageLoader,
                                                     contentDescription = person.name.ifBlank { "Person" },
-                                                    contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize(),
                                                 )
                                             } else {
@@ -959,12 +976,12 @@ private fun LibrarySubHeader(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun LibraryPeopleSubView(
     peopleState: com.piks.android.media.PeopleUiState,
     selectedPerson: PersonCluster?,
-    allKnownItems: List<MediaItem>,
+    personPhotoItems: Map<String, MediaItem>,
     gridDensity: GridDensity,
     roundedGridCorners: Boolean,
     vaultUnlocked: Boolean,
@@ -975,8 +992,10 @@ private fun LibraryPeopleSubView(
     onReassignMedia: suspend (fromPersonId: String, item: MediaItem, targetPersonId: String?, newPersonName: String?) -> PersonCluster?,
     onSetPersonCover: suspend (String, MediaItem) -> PersonCluster?,
     onDismissSuggestion: (unnamedId: String, rejectedNamedId: String) -> Unit = { _, _ -> },
-    onOpenGroupingSettings: () -> Unit,
-    onRescan: () -> Unit,
+    gridColumns: Int,
+    refreshing: Boolean,
+    onGridColumnsChange: (Int) -> Unit,
+    onRefresh: () -> Unit,
     onOpenLightbox: (List<MediaItem>, Int) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -990,7 +1009,6 @@ private fun LibraryPeopleSubView(
     var fixingItem by remember { mutableStateOf<Pair<PersonCluster, MediaItem>?>(null) }
     var fixNewName by remember { mutableStateOf("") }
     var fixMode by remember(selectedPerson?.id) { mutableStateOf(false) }
-    var peopleGridCols by remember { mutableStateOf(3) }
     val densityCycleOrder = remember {
         listOf(
             GridDensity.DENSE,
@@ -1017,12 +1035,13 @@ private fun LibraryPeopleSubView(
                     (slideOutHorizontally(tween(200)) { it / 4 } + fadeOut(tween(150)))
             }
         },
+        // Only animate when a different person opens, not when the open one gains or loses photos
+        contentKey = { it?.id },
         label = "peopleDetailTransition",
     ) { activePerson ->
         if (activePerson != null) {
-            val personPhotos = remember(activePerson, allKnownItems) {
-                val idSet = activePerson.mediaIds.toSet()
-                allKnownItems.filter { it.id in idSet }
+            val personPhotos = remember(activePerson, personPhotoItems) {
+                activePerson.mediaIds.distinct().mapNotNull { personPhotoItems[it] }.sortedByDescending { it.takenAt }
             }
             val personGridState = rememberLazyGridState()
             val cols = effectiveGridColumns(gridDensity.columns)
@@ -1153,11 +1172,10 @@ private fun LibraryPeopleSubView(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                AsyncImage(
-                                    model = File(activeSuggestion.cropPath),
+                                PersonFaceImage(
+                                    cropPath = activeSuggestion.cropPath,
                                     imageLoader = imageLoader,
                                     contentDescription = activeSuggestion.name,
-                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .size(38.dp)
                                         .clip(CircleShape)
@@ -1281,10 +1299,26 @@ private fun LibraryPeopleSubView(
             val unnamedPeople = remember(peopleState.people) {
                 peopleState.people.filter { it.name.isBlank() }
             }
-            val facesRevealKey = remember(peopleGridCols, peopleState.people.size) { "people_faces_${peopleGridCols}_${peopleState.people.size}" }
+            val facesRevealKey = remember(gridColumns, peopleState.people.size) { "people_faces_${gridColumns}_${peopleState.people.size}" }
+            val refreshState = rememberPullToRefreshState()
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = onRefresh,
+                state = refreshState,
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = refreshState,
+                        isRefreshing = refreshing,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = topClearance),
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
+            ) {
             LazyVerticalGrid(
                 state = facesGridState,
-                columns = GridCells.Fixed(peopleGridCols),
+                columns = GridCells.Fixed(gridColumns),
                 modifier = Modifier
                     .fillMaxSize()
                     .background(c.canvas),
@@ -1307,25 +1341,19 @@ private fun LibraryPeopleSubView(
                         },
                         onBack = onBack,
                         trailing = {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                IconButton(
-                                    onClick = {
-                                        peopleGridCols = when (peopleGridCols) {
+                            IconButton(
+                                onClick = {
+                                    onGridColumnsChange(
+                                        when (gridColumns) {
                                             3 -> 4
                                             4 -> 2
                                             else -> 3
-                                        }
-                                    },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(Icons.Outlined.GridView, contentDescription = "Resize faces grid", tint = c.muted, modifier = Modifier.size(19.dp))
-                                }
-                                IconButton(onClick = onOpenGroupingSettings, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Outlined.Tune, contentDescription = "Face grouping settings", tint = c.muted, modifier = Modifier.size(19.dp))
-                                }
-                                IconButton(onClick = onRescan, enabled = !peopleState.scanning, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Outlined.Refresh, contentDescription = "Rescan", tint = c.accent, modifier = Modifier.size(19.dp))
-                                }
+                                        },
+                                    )
+                                },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(Icons.Outlined.GridView, contentDescription = "Resize faces grid", tint = c.muted, modifier = Modifier.size(19.dp))
                             }
                         },
                     )
@@ -1346,12 +1374,11 @@ private fun LibraryPeopleSubView(
                                 Icon(Icons.Outlined.Face, contentDescription = null, tint = c.subtle, modifier = Modifier.size(40.dp))
                                 Text("No faces detected yet", style = MaterialTheme.typography.titleMedium, color = c.ink)
                                 Text(
-                                    "Face detection runs 100% locally on your device. Tap Rescan to scan your loaded photos.",
+                                    "Pull down to look for people in your photos. Face detection runs entirely on your device.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = c.muted,
                                     textAlign = TextAlign.Center,
                                 )
-                                PiksPrimaryButton(text = "Scan Photos", onClick = onRescan)
                             }
                         }
                     }
@@ -1388,11 +1415,10 @@ private fun LibraryPeopleSubView(
                                     .fillMaxWidth()
                                     .clickable { onSelectPerson(person) },
                             ) {
-                                AsyncImage(
-                                    model = File(person.cropPath),
+                                PersonFaceImage(
+                                    cropPath = person.cropPath,
                                     imageLoader = imageLoader,
                                     contentDescription = person.name,
-                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(1f)
@@ -1456,11 +1482,10 @@ private fun LibraryPeopleSubView(
                                     .fillMaxWidth()
                                     .clickable { onSelectPerson(person) },
                             ) {
-                                AsyncImage(
-                                    model = File(person.cropPath),
+                                PersonFaceImage(
+                                    cropPath = person.cropPath,
                                     imageLoader = imageLoader,
                                     contentDescription = suggestion?.let { "Probably ${it.name}" } ?: "Unnamed person",
-                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(1f)
@@ -1523,6 +1548,7 @@ private fun LibraryPeopleSubView(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -1613,11 +1639,10 @@ private fun LibraryPeopleSubView(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    AsyncImage(
-                                        model = File(target.cropPath),
+                                    PersonFaceImage(
+                                        cropPath = target.cropPath,
                                         imageLoader = imageLoader,
                                         contentDescription = target.name,
-                                        contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .size(34.dp)
                                             .clip(CircleShape)
@@ -1666,9 +1691,8 @@ private fun LibraryPeopleSubView(
 
     // Choose Custom Cover Photo Dialog for the selected person
     pickingCoverFor?.let { target ->
-        val candidatePhotos = remember(target, allKnownItems) {
-            val idSet = target.mediaIds.toSet()
-            allKnownItems.filter { it.id in idSet }
+        val candidatePhotos = remember(target, personPhotoItems) {
+            target.mediaIds.distinct().mapNotNull { personPhotoItems[it] }.sortedByDescending { it.takenAt }
         }
         AlertDialog(
             onDismissRequest = { pickingCoverFor = null },
@@ -1786,11 +1810,10 @@ private fun LibraryPeopleSubView(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    AsyncImage(
-                                        model = File(suggestion.cropPath),
+                                    PersonFaceImage(
+                                        cropPath = suggestion.cropPath,
                                         imageLoader = imageLoader,
                                         contentDescription = suggestion.name,
-                                        contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .size(36.dp)
                                             .clip(CircleShape)

@@ -18,8 +18,8 @@ public enum SmartSearchModelState: Equatable, Sendable {
 
 public struct SmartSearchHit: Equatable, Sendable {
     public let mediaId: String
-    public let score: Float
-    public let matchedOcr: Bool
+    /// How it matched (words in the photo, or what it shows) and how similar it is to the query.
+    public let relevance: SearchRelevance
 }
 
 /// On-device uncensored Smart Search engine powered by Apple CoreML MobileCLIP-S0
@@ -463,7 +463,9 @@ public final class SmartSearchEngine: @unchecked Sendable {
 
     // MARK: - Search (Uncensored Cosine Similarity + On-Device OCR)
 
-    public func search(query: String, limit: Int = 80) async -> [SmartSearchHit] {
+    /// Returns the best matches first. `excluded` items (deleted photos) are left out before scoring, so
+    /// they neither take up result slots nor influence how strict the visual cutoff is.
+    public func search(query: String, limit: Int = 80, excluding excluded: Set<String> = []) async -> [SmartSearchHit] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard settings.smartSearchEnabled, !trimmed.isEmpty else { return [] }
 
@@ -472,7 +474,7 @@ public final class SmartSearchEngine: @unchecked Sendable {
             let loaded = db.getAllSearchIndexEntries()
             cachedEntries = loaded
             return loaded
-        }
+        }.filter { !excluded.contains($0.mediaId) }
         guard !entries.isEmpty else { return [] }
 
         let queryUnit: [Float]? = {
@@ -491,7 +493,7 @@ public final class SmartSearchEngine: @unchecked Sendable {
         let queryWords = lowerQuery.split(separator: " ").map(String.init).filter { $0.count >= 2 }
 
         var allVisualScores: [(mediaId: String, sim: Float)] = []
-        var ocrScores: [String: Float] = [:]
+        var textMatches: [String: SearchRelevance.Tier] = [:]
 
         for entry in entries {
             if let qVec = queryUnit, let emb = entry.embeddingInt8, emb.count == 512 {
@@ -502,9 +504,9 @@ public final class SmartSearchEngine: @unchecked Sendable {
             if !entry.ocrText.isEmpty {
                 let lowerOcr = entry.ocrText.lowercased()
                 if lowerOcr.contains(lowerQuery) {
-                    ocrScores[entry.mediaId] = 0.80
+                    textMatches[entry.mediaId] = .textPhrase
                 } else if !queryWords.isEmpty && queryWords.allSatisfy({ lowerOcr.contains($0) }) {
-                    ocrScores[entry.mediaId] = 0.60
+                    textMatches[entry.mediaId] = .textWords
                 }
             }
         }
@@ -512,11 +514,12 @@ public final class SmartSearchEngine: @unchecked Sendable {
         // Primary high-confidence visual cutoff + adaptive z-score fallback for subjective/adjective/adult queries
         // (e.g. "sexy", "bikini", "lingerie", "cozy") whose raw MobileCLIP-S0 cosine peaks below 0.175.
         let topVisual = allVisualScores.map(\.sim).max() ?? 0
-        var scoreById: [String: (score: Float, matchedOcr: Bool)] = [:]
-        if topVisual >= 0.175 {
-            let adaptiveFloor = max(Float(0.175), topVisual - 0.10)
+        let confident = SearchRelevance.confidentSimilarity
+        var relevanceById: [String: SearchRelevance] = [:]
+        if topVisual >= confident {
+            let adaptiveFloor = max(confident, topVisual - 0.10)
             for (mid, sim) in allVisualScores where sim >= adaptiveFloor {
-                scoreById[mid] = (sim, false)
+                relevanceById[mid] = SearchRelevance(tier: .visual, similarity: sim)
             }
         } else if topVisual >= 0.10 && allVisualScores.count >= 5 {
             let countF = Float(allVisualScores.count)
@@ -529,21 +532,33 @@ public final class SmartSearchEngine: @unchecked Sendable {
                 .sorted { $0.sim > $1.sim }
                 .prefix(25)
             for (mid, sim) in relativeMatches {
-                scoreById[mid] = (sim, false)
+                relevanceById[mid] = SearchRelevance(tier: .visual, similarity: sim)
             }
         }
-        for (mid, ocrBoost) in ocrScores {
-            let cur = scoreById[mid]?.score ?? 0
-            scoreById[mid] = (max(cur, 0.25) + ocrBoost, true)
+        // Words found in the photo beat visual similarity; the full phrase beats separate words
+        if !textMatches.isEmpty {
+            let similarityById = Dictionary(allVisualScores.map { ($0.mediaId, $0.sim) }, uniquingKeysWith: { first, _ in first })
+            for (mid, tier) in textMatches {
+                relevanceById[mid] = SearchRelevance(tier: tier, similarity: similarityById[mid])
+            }
         }
 
-        let hits = scoreById
-            .map { SmartSearchHit(mediaId: $0.key, score: $0.value.score, matchedOcr: $0.value.matchedOcr) }
-            .sorted { $0.score > $1.score }
+        let candidates = relevanceById
+            .sorted { $0.key < $1.key } // Same order every time for equal matches
+            .map { (element: $0.key, relevance: $0.value) }
+        let hits = SearchRanker.rank(candidates).map { SmartSearchHit(mediaId: $0.element, relevance: $0.relevance) }
         let summary = "'\(trimmed)' → \(hits.count) hits (top \(String(format: "%.2f", topVisual)), \(allVisualScores.count) vectors)"
         diagnostics?.log("SmartSearch", "Query \(summary)")
         Task { @MainActor in self.lastQuerySummary = summary }
         return Array(hits.prefix(limit))
+    }
+
+    /// Forgets permanently deleted items, so nothing of them is left in the on-device index.
+    public func removeFromIndex(mediaIds: [String]) {
+        guard !mediaIds.isEmpty else { return }
+        db.deleteSearchIndex(mediaIds: mediaIds)
+        lock.withLock { cachedEntries = nil }
+        refreshIndexStats()
     }
 
     public func clearLocalIndexOnly() {

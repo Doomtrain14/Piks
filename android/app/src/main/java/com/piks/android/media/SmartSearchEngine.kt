@@ -60,9 +60,17 @@ sealed class SmartSearchModelState {
 
 data class SmartSearchHit(
     val mediaId: String,
-    val score: Float,
-    val matchedOcr: Boolean,
-)
+    /** Cosine similarity between the query and the photo; null when the photo has no visual vector. */
+    val similarity: Float?,
+    val textMatch: TextMatch,
+) {
+    val tier: SearchRelevance.Tier
+        get() = when (textMatch) {
+            TextMatch.PHRASE -> SearchRelevance.Tier.TEXT_PHRASE
+            TextMatch.WORDS -> SearchRelevance.Tier.TEXT_WORDS
+            TextMatch.NONE -> SearchRelevance.Tier.VISUAL
+        }
+}
 
 data class SmartSearchUiState(
     val modelState: SmartSearchModelState = SmartSearchModelState.NotDownloaded,
@@ -521,13 +529,26 @@ class SmartSearchEngine(
         }
     }
 
-    suspend fun search(query: String, limit: Int = 80): List<SmartSearchHit> = withContext(Dispatchers.Default) {
+    /** Drops photos deleted for good. Trashed ones stay indexed so a restore needs no re-indexing. */
+    suspend fun removeFromIndex(mediaIds: Collection<String>) = withContext(Dispatchers.IO) {
+        for (batch in mediaIds.distinct().chunked(500)) db.searchIndexDao().deleteByMediaIds(batch)
+        cachedEntries = null
+        refreshIndexStats()
+    }
+
+    /** Best match first. [excludeIds] are photos in Trash or deleted, which must not affect the results. */
+    suspend fun search(
+        query: String,
+        excludeIds: Set<String> = emptySet(),
+        limit: Int = 80,
+    ): List<SmartSearchHit> = withContext(Dispatchers.Default) {
         val trimmed = query.trim()
         if (!settings.getSmartSearchEnabled() || trimmed.isEmpty()) return@withContext emptyList()
 
-        val entries = cachedEntries ?: withContext(Dispatchers.IO) {
+        val allEntries = cachedEntries ?: withContext(Dispatchers.IO) {
             db.searchIndexDao().getAll().also { cachedEntries = it }
         }
+        val entries = if (excludeIds.isEmpty()) allEntries else allEntries.filterNot { it.mediaId in excludeIds }
         if (entries.isEmpty()) return@withContext emptyList()
 
         val queryUnit: FloatArray? = if (areModelsPresent()) {
@@ -550,7 +571,7 @@ class SmartSearchEngine(
         val queryWords = lowerQuery.split(' ').filter { it.length >= 2 }
 
         val allVisual = ArrayList<Pair<String, Float>>()
-        val ocrScores = HashMap<String, Float>()
+        val textMatches = HashMap<String, TextMatch>()
         for (entry in entries) {
             val emb = entry.embeddingInt8
             if (queryUnit != null && emb != null && emb.size == 512) {
@@ -561,9 +582,9 @@ class SmartSearchEngine(
             if (entry.ocrText.isNotBlank()) {
                 val lowerOcr = entry.ocrText.lowercase()
                 if (lowerOcr.contains(lowerQuery)) {
-                    ocrScores[entry.mediaId] = 0.80f
+                    textMatches[entry.mediaId] = TextMatch.PHRASE
                 } else if (queryWords.isNotEmpty() && queryWords.all { lowerOcr.contains(it) }) {
-                    ocrScores[entry.mediaId] = 0.60f
+                    textMatches[entry.mediaId] = TextMatch.WORDS
                 }
             }
         }
@@ -571,11 +592,11 @@ class SmartSearchEngine(
         // Primary visual cutoff + adaptive z-score fallback for subjective/adjective queries
         // (e.g. "sexy", "cozy", "aesthetic") whose raw CLIP cosine peaks below 0.175.
         val topVisual = allVisual.maxOfOrNull { it.second } ?: 0f
-        val merged = HashMap<String, Pair<Float, Boolean>>()
-        if (topVisual >= 0.175f) {
-            val adaptiveFloor = max(0.175f, topVisual - 0.10f)
+        val matchedIds = LinkedHashSet<String>()
+        if (topVisual >= SearchRelevance.CONFIDENT_SIMILARITY) {
+            val adaptiveFloor = max(SearchRelevance.CONFIDENT_SIMILARITY, topVisual - 0.10f)
             for ((mid, sim) in allVisual) {
-                if (sim >= adaptiveFloor) merged[mid] = sim to false
+                if (sim >= adaptiveFloor) matchedIds += mid
             }
         } else if (topVisual >= 0.10f && allVisual.size >= 5) {
             val countF = allVisual.size.toFloat()
@@ -590,15 +611,14 @@ class SmartSearchEngine(
                 .filter { it.second >= zFloor }
                 .sortedByDescending { it.second }
                 .take(25)
-                .forEach { (mid, sim) -> merged[mid] = sim to false }
+                .forEach { (mid, _) -> matchedIds += mid }
         }
-        for ((mid, boost) in ocrScores) {
-            val cur = merged[mid]?.first ?: 0f
-            merged[mid] = (max(cur, 0.25f) + boost) to true
-        }
-        val hits = merged.entries
-            .map { SmartSearchHit(it.key, it.value.first, it.value.second) }
-            .sortedByDescending { it.score }
+        matchedIds += textMatches.keys
+        val similarityById = allVisual.toMap()
+        // Photos whose text contains the query come first, then the rest by visual similarity
+        val hits = matchedIds
+            .map { SmartSearchHit(it, similarityById[it], textMatches[it] ?: TextMatch.NONE) }
+            .sortedWith(compareBy<SmartSearchHit> { it.tier }.thenByDescending { it.similarity ?: -1f })
         val summary = "'$trimmed' → ${hits.size} hits (top ${"%.2f".format(topVisual)}, ${allVisual.size} vectors)"
         diagnostics?.log("SmartSearch", "Query $summary")
         _uiState.value = _uiState.value.copy(lastQuerySummary = summary)

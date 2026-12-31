@@ -232,6 +232,7 @@ public final class SettingsStore: @unchecked Sendable {
     public var mapTheme: ThemeMode
     public var gridDensity: GridDensity
     public var albumGridColumns: Int
+    public var peopleGridColumns: Int
     public var roundedGridCorners: Bool
     public var gridAspect: GridAspect
     public var gridSpacing: GridSpacing
@@ -268,6 +269,8 @@ public final class SettingsStore: @unchecked Sendable {
         self.gridDensity = GridDensity.fromKey(defaults.string(forKey: Keys.gridDensity))
         let savedAlbumCols = defaults.object(forKey: Keys.albumGridColumns) as? Int ?? 3
         self.albumGridColumns = min(4, max(1, savedAlbumCols))
+        let savedPeopleCols = defaults.object(forKey: Keys.peopleGridColumns) as? Int ?? 3
+        self.peopleGridColumns = min(4, max(2, savedPeopleCols))
         self.roundedGridCorners = defaults.object(forKey: Keys.roundedGridCorners) as? Bool ?? true
         self.gridAspect = GridAspect.fromKey(defaults.string(forKey: Keys.gridAspect))
         self.gridSpacing = GridSpacing.fromKey(defaults.string(forKey: Keys.gridSpacing))
@@ -332,6 +335,13 @@ public final class SettingsStore: @unchecked Sendable {
         let clamped = min(4, max(1, columns))
         albumGridColumns = clamped
         defaults.set(clamped, forKey: Keys.albumGridColumns)
+    }
+
+    /// Columns on Library -> People. Stays on this device (the server profile has no field for it).
+    public func setPeopleGridColumns(_ columns: Int) {
+        let clamped = min(4, max(2, columns))
+        peopleGridColumns = clamped
+        defaults.set(clamped, forKey: Keys.peopleGridColumns)
     }
 
     public func setRoundedGridCorners(_ rounded: Bool) {
@@ -622,6 +632,7 @@ public final class SettingsStore: @unchecked Sendable {
         static let mapTheme = "map_theme"
         static let gridDensity = "grid_density"
         static let albumGridColumns = "album_grid_columns"
+        static let peopleGridColumns = "people_grid_columns"
         static let roundedGridCorners = "rounded_grid_corners"
         static let gridAspect = "grid_aspect"
         static let gridSpacing = "grid_spacing"

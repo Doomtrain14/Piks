@@ -71,9 +71,20 @@ private struct PiksRootView: View {
             && vm.user != nil && !vm.showInitialSetupWizard
     }
 
+    /// The device's own appearance. Right after switching back to System, the environment still reports
+    /// the theme that was forced until then, so ask the window scene first.
+    private var deviceIsDark: Bool {
+        let environmentIsDark = systemScheme == .dark // Read every time so device changes update this view
+        let sceneStyle = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.traitCollection.userInterfaceStyle
+        guard let sceneStyle, sceneStyle != .unspecified else { return environmentIsDark }
+        return sceneStyle == .dark
+    }
+
     private var effectiveDark: Bool {
         switch vm.settings.themeMode {
-        case .system: return systemScheme == .dark
+        case .system: return deviceIsDark
         case .light: return false
         case .dark: return true
         }

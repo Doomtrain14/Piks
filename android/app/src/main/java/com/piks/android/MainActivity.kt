@@ -67,6 +67,11 @@ import com.piks.android.data.db.UploadTaskStatus
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.UploadQuality
 import com.piks.android.data.upload.BackupConditionEvaluator
+import com.piks.android.media.RankedResult
+import com.piks.android.media.SearchRanker
+import com.piks.android.media.SearchRelevance
+import com.piks.android.media.SearchableDetails
+import com.piks.android.media.matchesSearchFilters
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import com.piks.android.ui.components.AnimatedPiksLogo
@@ -229,6 +234,7 @@ private fun PiksRootApp(
     val accentColorHex by viewModel.accentColorHex.collectAsState()
     val gridDensity by viewModel.gridDensity.collectAsState()
     val albumGridColumns by viewModel.albumGridColumns.collectAsState()
+    val peopleGridColumns by viewModel.peopleGridColumns.collectAsState()
     val roundedGridCorners by viewModel.roundedGridCorners.collectAsState()
     val liquidGlassEnabled by viewModel.liquidGlassEnabled.collectAsState()
     val faceGroupingStrictness by viewModel.faceGroupingStrictness.collectAsState()
@@ -488,8 +494,9 @@ private fun PiksRootApp(
         }
     }
 
-    // Apply client-side search filtering for encrypted items and merge on-device Smart Search hits
-    val visibleItems = remember(
+    // Everything matching the search, best match first: server matches, encrypted items matched on this
+    // device, and Smart Search hits
+    val rankedMatches = remember(
         state.items,
         state.searchQuery,
         state.smartSearchHits,
@@ -504,77 +511,66 @@ private fun PiksRootApp(
         placeNameVersion,
         albumMap,
     ) {
-        val q = state.searchQuery.trim().lowercase()
+        val q = state.searchQuery.trim()
         if (q.isEmpty()) {
-            state.items
+            emptyList()
         } else {
+            val vaultManager = viewModel.container.vaultManager
             val resolver = viewModel.container.placeNameResolver
-            val hitIds = state.smartSearchHits.map { it.mediaId }.toHashSet()
-            val standardMatches = state.items.filter { item ->
-                if (item.id in hitIds) {
-                    true
-                } else if (!item.isEncrypted) {
-                    true
-                } else {
-                    val albumMatch = item.albumIds.orEmpty().any { id ->
-                        val alb = albumMap[id]
-                        alb != null && (alb.name.lowercase().contains(q) || alb.description.lowercase().contains(q))
-                    }
-                    if (albumMatch) {
-                        true
-                    } else if (vaultStatus != VaultStatus.UNLOCKED) {
-                        false
-                    } else {
-                        val meta = viewModel.container.vaultManager.getCachedMetadata(item.id)
-                        if (meta == null) {
-                            false
-                        } else {
-                            val place = resolver.getCached(meta.exif?.latitude, meta.exif?.longitude).orEmpty()
-                            val haystack = buildString {
-                                append(meta.filename).append(' ')
-                                append(meta.exif?.cameraMake.orEmpty()).append(' ')
-                                append(meta.exif?.cameraModel.orEmpty()).append(' ')
-                                append(place).append(' ')
-                                append(meta.tags.joinToString(" "))
-                            }.lowercase()
-                            haystack.contains(q)
-                        }
-                    }
+            fun detailsOf(item: MediaItem): SearchableDetails {
+                val albums = item.albumIds.orEmpty().mapNotNull { albumMap[it] }.flatMap { listOf(it.name, it.description) }
+                if (!item.isEncrypted) {
+                    return SearchableDetails(
+                        tags = item.tags,
+                        albumNames = albums,
+                        places = listOfNotNull(item.placeName),
+                        filename = item.filename,
+                        camera = listOfNotNull(item.exif?.cameraMake, item.exif?.cameraModel, item.exif?.lensModel),
+                    )
                 }
+                val meta = if (vaultStatus == VaultStatus.UNLOCKED) vaultManager.getCachedMetadata(item.id) else null
+                return SearchableDetails(
+                    tags = meta?.tags.orEmpty(),
+                    albumNames = albums,
+                    places = listOfNotNull(meta?.let { resolver.getCached(it.exif?.latitude, it.exif?.longitude) }),
+                    description = meta?.description,
+                    filename = meta?.filename,
+                    camera = listOfNotNull(meta?.exif?.cameraMake, meta?.exif?.cameraModel, meta?.exif?.lensModel),
+                )
             }
-            if (state.smartSearchHits.isEmpty()) {
-                standardMatches
-            } else {
-                val itemsById = state.items.associateBy { it.id }
-                val merged = ArrayList<MediaItem>(standardMatches.size + state.smartSearchHits.size)
-                val seen = HashSet<String>()
-                fun matchesActiveFilters(item: MediaItem): Boolean {
-                    if (state.typeFilter == "photo" && item.isVideo) return false
-                    if (state.typeFilter == "video" && !item.isVideo) return false
-                    if (state.encFilter == "true" && !item.isEncrypted) return false
-                    if (state.encFilter == "false" && item.isEncrypted) return false
-                    if (state.section == NavSection.FAVORITES ||
-                        (state.section == NavSection.ALBUMS && state.activeSmartAlbum == SmartAlbumKind.FAVORITES)
-                    ) {
-                        if (!item.isFavorite) return false
-                    }
-                    if (state.section == NavSection.ALBUMS && state.activeSmartAlbum == null && state.selectedAlbumId != null) {
-                        if (item.albumIds?.contains(state.selectedAlbumId) != true) return false
-                    }
-                    return true
+            fun matchesActiveFilters(item: MediaItem): Boolean {
+                if (!item.matchesSearchFilters(state.typeFilter, state.encFilter)) return false
+                if (state.section == NavSection.FAVORITES ||
+                    (state.section == NavSection.ALBUMS && state.activeSmartAlbum == SmartAlbumKind.FAVORITES)
+                ) {
+                    if (!item.isFavorite) return false
                 }
-                for (hit in state.smartSearchHits) {
-                    val found = itemsById[hit.mediaId] ?: state.smartSearchExtraItems[hit.mediaId] ?: continue
-                    if (matchesActiveFilters(found) && seen.add(found.id)) {
-                        merged.add(found)
-                    }
+                if (state.section == NavSection.ALBUMS && state.activeSmartAlbum == null && state.selectedAlbumId != null) {
+                    if (item.albumIds?.contains(state.selectedAlbumId) != true) return false
                 }
-                for (item in standardMatches) {
-                    if (seen.add(item.id)) merged.add(item)
-                }
-                merged
+                return true
             }
+
+            val hitsById = state.smartSearchHits.associateBy { it.mediaId }
+            val loadedIds = state.items.mapTo(HashSet()) { it.id }
+            val hitsNotLoaded = state.smartSearchHits.mapNotNull { hit ->
+                if (hit.mediaId in loadedIds) null else state.smartSearchExtraItems[hit.mediaId]
+            }.filter { matchesActiveFilters(it) }
+            val candidates = (state.items + hitsNotLoaded).distinctBy { it.id }.mapNotNull { item ->
+                val hit = hitsById[item.id]
+                val literal = detailsOf(item).relevance(q, hit?.similarity)
+                val smart = hit?.let { SearchRelevance(it.tier, similarity = it.similarity) }
+                val best = listOfNotNull(literal, smart).minByOrNull { it.tier }
+                    // The server cannot read encrypted items, so one only counts when it matches here
+                    ?: if (item.isEncrypted) null else SearchRelevance(SearchRelevance.Tier.UNVERIFIED)
+                best?.let { RankedResult(item, it) }
+            }
+            // Galleries keep their own order unless Smart Search has something to rank
+            if (state.section == NavSection.SEARCH || hitsById.isNotEmpty()) SearchRanker.rank(candidates) else candidates
         }
+    }
+    val visibleItems = remember(rankedMatches, state.items, state.searchQuery) {
+        if (state.searchQuery.isBlank()) state.items else rankedMatches.map { it.element }
     }
 
     val avatarUrl = remember(user.id, user.hasAvatar, user.avatarUpdatedAt, state.serverUrl) {
@@ -846,7 +842,12 @@ private fun PiksRootApp(
                             localCleanupSummary = state.localCleanupSummary,
                             onAlbumGridColumnsChange = viewModel::setAlbumGridColumns,
                             onGridDensityChange = viewModel::setGridDensity,
-                            onOpenSettings = { viewModel.navigate(NavSection.SETTINGS) },
+                            peopleGridColumns = peopleGridColumns,
+                            peopleRefreshing = state.peopleRefreshing,
+                            onPeopleGridColumnsChange = viewModel::setPeopleGridColumns,
+                            onRefreshPeople = viewModel::refreshPeople,
+                            personPhotoItems = state.personPhotos,
+                            onLoadPersonPhotos = { viewModel.loadPersonPhotos(it.mediaIds) },
                             onRefreshDeviceFolders = viewModel::loadDeviceFolders,
                             onOpenDeviceFolder = viewModel::openOnDeviceFolder,
                             onToggleDeviceFolderAutoSync = viewModel::setOnDeviceFolderAutoSync,
@@ -1202,23 +1203,41 @@ private fun PiksRootApp(
                                 }
                             }
                         }
-                        val searchItems = remember(visibleItems, matchingPeople, state.items, state.placesItems) {
-                            if (matchingPeople.isEmpty()) {
-                                visibleItems
+                        LaunchedEffect(matchingPeople) {
+                            if (matchingPeople.isNotEmpty()) {
+                                viewModel.loadPersonPhotos(matchingPeople.flatMap { it.mediaIds })
+                            }
+                        }
+                        val searchResults = remember(
+                            rankedMatches,
+                            visibleItems,
+                            matchingPeople,
+                            state.items,
+                            state.placesItems,
+                            state.personPhotos,
+                            state.typeFilter,
+                            state.encFilter,
+                        ) {
+                            val matches = if (searchQueryLower.isEmpty()) {
+                                visibleItems.map { RankedResult(it, SearchRelevance(SearchRelevance.Tier.UNVERIFIED)) }
                             } else {
-                                val personMediaIds = matchingPeople.flatMap { it.mediaIds }.toSet()
+                                rankedMatches
+                            }
+                            if (matchingPeople.isEmpty()) {
+                                matches
+                            } else {
                                 val pool = (state.items + state.placesItems).associateBy { it.id }
-                                val personMedia = personMediaIds.mapNotNull { pool[it] }
-                                val seen = HashSet<String>()
-                                buildList {
-                                    for (m in personMedia) if (seen.add(m.id)) add(m)
-                                    for (m in visibleItems) if (seen.add(m.id)) add(m)
-                                }
+                                val personMatches = matchingPeople.flatMap { it.mediaIds }.distinct()
+                                    .mapNotNull { pool[it] ?: state.personPhotos[it] }
+                                    .filter { it.matchesSearchFilters(state.typeFilter, state.encFilter) }
+                                    .sortedByDescending { it.takenAt }
+                                    .map { RankedResult(it, SearchRelevance(SearchRelevance.Tier.PERSON)) }
+                                SearchRanker.rank((personMatches + matches).distinctBy { it.element.id })
                             }
                         }
                         SearchScreen(
                             searchQuery = state.searchQuery,
-                            items = searchItems,
+                            results = searchResults,
                             loading = state.loadingMedia,
                             typeFilter = state.typeFilter,
                             encFilter = state.encFilter,
@@ -1226,7 +1245,6 @@ private fun PiksRootApp(
                             vaultStatus = vaultStatus,
                             smartSearchEnabled = smartSearchEnabled,
                             smartSearchUiState = smartSearchUiState,
-                            smartSearchHitCount = if (state.searchQuery.isNotBlank()) state.smartSearchHits.size else 0,
                             recentSearches = recentSearches,
                             topTags = libraryTags,
                             matchingAlbums = matchingAlbums,

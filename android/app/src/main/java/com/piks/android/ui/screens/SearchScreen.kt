@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DirectionsCar
+import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
@@ -55,6 +56,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +66,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -76,6 +80,8 @@ import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.api.MediaItem
 import com.piks.android.media.PersonCluster
 import com.piks.android.media.PiksImageRequest
+import com.piks.android.media.RankedResult
+import com.piks.android.media.SearchRelevance
 import com.piks.android.media.SmartSearchUiState
 import java.io.File
 import com.piks.android.ui.components.FormatUtils
@@ -93,7 +99,7 @@ import com.piks.android.ui.theme.PiksThemeColors
 @Composable
 fun SearchScreen(
     searchQuery: String,
-    items: List<MediaItem>,
+    results: List<RankedResult<MediaItem>>,
     loading: Boolean,
     typeFilter: String,
     encFilter: String,
@@ -101,7 +107,6 @@ fun SearchScreen(
     vaultStatus: VaultStatus,
     smartSearchEnabled: Boolean,
     smartSearchUiState: SmartSearchUiState,
-    smartSearchHitCount: Int,
     recentSearches: List<String>,
     topTags: List<String>,
     matchingAlbums: List<AlbumSummary>,
@@ -128,6 +133,8 @@ fun SearchScreen(
     val hasActiveQuery = trimmed.isNotEmpty() || typeFilter != "all"
     val cols = effectiveGridColumns(3)
     val tileRadius = if (roundedGridCorners) 8.dp else 0.dp
+    val items = remember(results) { results.map { it.element } }
+    val smartMatchCount = remember(results) { results.count { it.relevance.isSmartMatch } }
 
     val aiSuggestions = listOf(
         "Sunset" to Icons.Outlined.WbTwilight,
@@ -272,11 +279,10 @@ fun SearchScreen(
                                                 onSelectPerson(person)
                                             },
                                     ) {
-                                        AsyncImage(
-                                            model = File(person.cropPath),
+                                        PersonFaceImage(
+                                            cropPath = person.cropPath,
                                             imageLoader = imageLoader,
                                             contentDescription = person.name,
-                                            contentScale = ContentScale.Crop,
                                             modifier = Modifier
                                                 .size(54.dp)
                                                 .clip(CircleShape)
@@ -438,7 +444,7 @@ fun SearchScreen(
                         SearchTypePill("All", typeFilter == "all") { onTypeFilterChange("all") }
                         SearchTypePill("Photos", typeFilter == "photo") { onTypeFilterChange("photo") }
                         SearchTypePill("Videos", typeFilter == "video") { onTypeFilterChange("video") }
-                        if (smartSearchHitCount > 0) {
+                        if (smartMatchCount > 0) {
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
@@ -448,7 +454,7 @@ fun SearchScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = c.success, modifier = Modifier.size(13.dp))
-                                Text("Smart · $smartSearchHitCount", style = MaterialTheme.typography.labelMedium, color = c.success, fontWeight = FontWeight.SemiBold)
+                                Text("Smart · $smartMatchCount", style = MaterialTheme.typography.labelMedium, color = c.success, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -473,11 +479,10 @@ fun SearchScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        AsyncImage(
-                                            model = File(person.cropPath),
+                                        PersonFaceImage(
+                                            cropPath = person.cropPath,
                                             imageLoader = imageLoader,
                                             contentDescription = person.name,
-                                            contentScale = ContentScale.Crop,
                                             modifier = Modifier
                                                 .size(34.dp)
                                                 .clip(CircleShape)
@@ -485,7 +490,7 @@ fun SearchScreen(
                                         )
                                         Column {
                                             Text(person.name, style = MaterialTheme.typography.bodySmall, color = c.ink, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                            Text("${person.photoCount} photos", style = MaterialTheme.typography.labelSmall, color = c.muted)
+                                            Text("${person.photoCount} ${if (person.photoCount == 1) "photo" else "photos"}", style = MaterialTheme.typography.labelSmall, color = c.muted)
                                         }
                                     }
                                 }
@@ -567,12 +572,28 @@ fun SearchScreen(
                     }
                 } else {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "results-count") {
-                        Text(
-                            text = "${items.size} ${if (items.size == 1) "result" else "results"}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.subtle,
+                        Column(
                             modifier = Modifier.padding(bottom = 4.dp),
-                        )
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = when {
+                                    items.size == 1 -> "1 result"
+                                    trimmed.isEmpty() -> "${items.size} results"
+                                    else -> "${items.size} results · best match first"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.subtle,
+                            )
+                            if (results.any { it.relevance.tier == SearchRelevance.Tier.VISUAL }) {
+                                val confident = SearchRelevance.percent(SearchRelevance.CONFIDENT_SIMILARITY)
+                                Text(
+                                    text = "% shows how closely a photo looks like your search. $confident% or more is a confident match.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.subtle,
+                                )
+                            }
+                        }
                     }
                     itemsIndexed(items, key = { _, item -> "search_item_${item.id}" }) { index, item ->
                         Box(
@@ -594,6 +615,24 @@ fun SearchScreen(
                                     contentDescription = item.filename,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            results.getOrNull(index)?.relevance?.badgeText?.let { badge ->
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(5.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.65f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        .semantics {
+                                            contentDescription = if (badge.endsWith("%")) "$badge match" else "Matched by $badge"
+                                        },
                                 )
                             }
                             if (item.isVideo) {
@@ -623,6 +662,35 @@ fun SearchScreen(
                 }
             }
         }
+    }
+}
+
+/** A person's cover, or a face icon while their cover photo is deleted and has no replacement yet. */
+@Composable
+internal fun PersonFaceImage(
+    cropPath: String,
+    imageLoader: ImageLoader,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+) {
+    if (cropPath.isBlank()) {
+        val c = PiksThemeColors.current
+        Box(modifier = modifier.background(c.surfaceSubtle), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Outlined.Face,
+                contentDescription = contentDescription,
+                tint = c.subtle,
+                modifier = Modifier.fillMaxSize(0.5f),
+            )
+        }
+    } else {
+        AsyncImage(
+            model = File(cropPath),
+            imageLoader = imageLoader,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
     }
 }
 

@@ -25,10 +25,6 @@ public struct SearchScreen: View {
         vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var results: [MediaItem] {
-        vm.displayedItems
-    }
-
     private var columns: [GridItem] {
         let base = min(4, max(3, vm.settings.gridDensity.columns))
         let count = PiksAdaptiveGrid.columns(base: base, width: gridWidth)
@@ -282,17 +278,23 @@ public struct SearchScreen: View {
     // MARK: - Search Results View
 
     private var resultsContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        // With only a type filter there is no query, so nothing to rank
+        let ranked = vm.rankedSearchResults
+        let results = trimmedQuery.isEmpty ? vm.displayedItems : ranked.map(\.item)
+        let relevanceById = Dictionary(ranked.map { ($0.id, $0.relevance) }, uniquingKeysWith: { first, _ in first })
+        let smartCount = ranked.filter(\.relevance.isSmartMatch).count
+
+        return VStack(alignment: .leading, spacing: 14) {
             // Active filter chips + AI match badge
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     typeFilterPill("All", active: vm.typeFilter == "all") { vm.setTypeFilter("all") }
                     typeFilterPill("Photos", active: vm.typeFilter == "photo") { vm.setTypeFilter("photo") }
                     typeFilterPill("Videos", active: vm.typeFilter == "video") { vm.setTypeFilter("video") }
-                    if !vm.smartSearchHits.isEmpty {
+                    if smartCount > 0 {
                         HStack(spacing: 4) {
                             Image(systemName: "sparkles").font(.piks(11.5, weight: .semibold))
-                            Text("Smart · \(vm.smartSearchHits.count)")
+                            Text("Smart · \(smartCount)")
                                 .font(.piks(12, weight: .semibold))
                         }
                         .foregroundStyle(c.success)
@@ -325,6 +327,15 @@ public struct SearchScreen: View {
                                                 .frame(width: 36, height: 36)
                                                 .clipShape(Circle())
                                                 .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+                                        } else {
+                                            Circle()
+                                                .fill(c.surfaceSubtle)
+                                                .frame(width: 36, height: 36)
+                                                .overlay {
+                                                    Image(systemName: "person.fill")
+                                                        .font(.piks(14))
+                                                        .foregroundStyle(c.subtle)
+                                                }
                                         }
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(person.name)
@@ -345,6 +356,11 @@ public struct SearchScreen: View {
                                 .buttonStyle(.plain)
                             }
                         }
+                    }
+                }
+                .task(id: vm.matchingPeople.map(\.id)) {
+                    for person in vm.matchingPeople {
+                        await vm.loadMissingPhotos(of: person)
                     }
                 }
             }
@@ -420,9 +436,17 @@ public struct SearchScreen: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 48)
             } else {
-                Text("\(results.count) \(results.count == 1 ? "result" : "results")")
-                    .font(.piks(12.5, weight: .semibold))
-                    .foregroundStyle(c.subtle)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(results.count) \(results.count == 1 ? "result" : "results")\(ranked.count > 1 ? " · best match first" : "")")
+                        .font(.piks(12.5, weight: .semibold))
+                        .foregroundStyle(c.subtle)
+                    if ranked.contains(where: { $0.relevance.tier == .visual }) {
+                        Text(verbatim: "% shows how closely a photo looks like your search. \(SearchRelevance.percent(SearchRelevance.confidentSimilarity))% or more is a confident match.")
+                            .font(.piks(11.5))
+                            .foregroundStyle(c.subtle)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
 
                 let cornerRadius: CGFloat = vm.settings.roundedGridCorners ? 8 : 0
                 LazyVGrid(columns: columns, spacing: 4) {
@@ -453,6 +477,9 @@ public struct SearchScreen: View {
                                 .padding(5)
                             }
                         }
+                        .overlay(alignment: .topLeading) {
+                            if let relevance = relevanceById[item.id] { relevanceBadge(relevance) }
+                        }
                         .contentShape(Rectangle())
                         .onTapGesture {
                             PiksHaptics.tick()
@@ -462,6 +489,25 @@ public struct SearchScreen: View {
                     }
                 }
             }
+        }
+    }
+
+    /// Shows the value a result was ranked by: its similarity for visual matches, or what matched otherwise.
+    @ViewBuilder
+    private func relevanceBadge(_ relevance: SearchRelevance) -> some View {
+        if let text = relevance.badgeText {
+            Text(text)
+                .font(.piks(10.5, weight: .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.62))
+                .clipShape(Capsule())
+                .padding(5)
+                .allowsHitTesting(false)
+                .accessibilityLabel(relevance.tier == .visual ? "\(text) similar to your search" : "Matched by \(text.lowercased())")
         }
     }
 

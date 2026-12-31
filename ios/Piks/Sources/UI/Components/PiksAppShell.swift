@@ -74,6 +74,9 @@ public struct PiksAppShell: View {
         )
     }
 
+    /// A sheet that is already open keeps its old light/dark appearance unless it is told about the change.
+    private var sheetColorScheme: ColorScheme { c.isDark ? .dark : .light }
+
     private var searchTextBinding: Binding<String> {
         Binding(
             get: { vm.searchQuery },
@@ -120,13 +123,7 @@ public struct PiksAppShell: View {
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
-        }
-        .onChange(of: vm.openSettingsNonce) { _, _ in
-            if usesSidebar {
-                vm.navigate(to: .settings)
-            } else {
-                showSettingsModal = true
-            }
+            .preferredColorScheme(sheetColorScheme)
         }
         .sheet(isPresented: $showSettingsModal, onDismiss: {
             if vm.section == .settings || vm.section == .backup || vm.section == .admin {
@@ -171,6 +168,7 @@ public struct PiksAppShell: View {
                 }
             }
             .tint(c.accent)
+            .preferredColorScheme(sheetColorScheme)
         }
         .sheet(isPresented: $showAdminModal) {
             NavigationStack {
@@ -185,6 +183,7 @@ public struct PiksAppShell: View {
                     }
             }
             .tint(c.accent)
+            .preferredColorScheme(sheetColorScheme)
         }
         .alert("Sign out of Piks?", isPresented: $showSignOutConfirm) {
             Button("Cancel", role: .cancel) {}

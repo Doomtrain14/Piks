@@ -18,8 +18,15 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
     public var faceKeys: [String]
     /// Media IDs explicitly removed by the user ("Not this person") so they never re-attach wrongly.
     public var rejectedMediaIds: [String]
+    /// Photo the cover was cropped from (nil for covers saved before this was recorded).
+    public var coverMediaId: String?
+    /// Stand-in cover from another photo, shown while the main cover's photo is in Trash.
+    public var altCropPath: String?
+    public var altCoverMediaId: String?
 
     public var photoCount: Int { mediaIds.count }
+
+    fileprivate var cropFiles: [String] { [cropPath] + [altCropPath].compactMap { $0 } }
 
     public init(
         id: String,
@@ -32,7 +39,8 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
         upperEmbedding: [Float] = [],
         customCover: Bool = false,
         faceKeys: [String] = [],
-        rejectedMediaIds: [String] = []
+        rejectedMediaIds: [String] = [],
+        coverMediaId: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -45,10 +53,12 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
         self.customCover = customCover
         self.faceKeys = faceKeys
         self.rejectedMediaIds = rejectedMediaIds
+        self.coverMediaId = coverMediaId
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, cropPath, mediaIds, embedding, embeddingKind, exemplars, upperEmbedding, customCover, faceKeys, rejectedMediaIds
+        case coverMediaId, altCropPath, altCoverMediaId
     }
 
     public init(from decoder: Decoder) throws {
@@ -64,6 +74,9 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
         customCover = try c.decodeIfPresent(Bool.self, forKey: .customCover) ?? false
         faceKeys = try c.decodeIfPresent([String].self, forKey: .faceKeys) ?? []
         rejectedMediaIds = try c.decodeIfPresent([String].self, forKey: .rejectedMediaIds) ?? []
+        coverMediaId = try c.decodeIfPresent(String.self, forKey: .coverMediaId)
+        altCropPath = try c.decodeIfPresent(String.self, forKey: .altCropPath)
+        altCoverMediaId = try c.decodeIfPresent(String.self, forKey: .altCoverMediaId)
     }
 }
 
@@ -79,9 +92,12 @@ private struct SyncedPersonRecord: Codable {
     let upperEmbedding: [Float]
     let customCover: Bool
     let cropJpegB64: String?
+    /// Optional; Android and older versions leave it out and ignore it.
+    let coverMediaId: String?
 
     enum CodingKeys: String, CodingKey {
         case id, name, mediaIds, faceKeys, rejectedMediaIds, embedding, embeddingKind, exemplars, upperEmbedding, customCover, cropJpegB64
+        case coverMediaId
     }
 
     init(
@@ -95,7 +111,8 @@ private struct SyncedPersonRecord: Codable {
         exemplars: [[Float]],
         upperEmbedding: [Float],
         customCover: Bool,
-        cropJpegB64: String?
+        cropJpegB64: String?,
+        coverMediaId: String?
     ) {
         self.id = id
         self.name = name
@@ -108,6 +125,7 @@ private struct SyncedPersonRecord: Codable {
         self.upperEmbedding = upperEmbedding
         self.customCover = customCover
         self.cropJpegB64 = cropJpegB64
+        self.coverMediaId = coverMediaId
     }
 
     init(from decoder: Decoder) throws {
@@ -123,6 +141,7 @@ private struct SyncedPersonRecord: Codable {
         upperEmbedding = try c.decodeIfPresent([Float].self, forKey: .upperEmbedding) ?? []
         customCover = try c.decodeIfPresent(Bool.self, forKey: .customCover) ?? false
         cropJpegB64 = try c.decodeIfPresent(String.self, forKey: .cropJpegB64)
+        coverMediaId = try c.decodeIfPresent(String.self, forKey: .coverMediaId)
     }
 }
 
@@ -136,6 +155,7 @@ private struct PersistedPeopleStore: Codable {
     let version: Int
     let scannedMediaIds: [String]
     let clusters: [PersonCluster]
+    let availability: MediaAvailabilityLedger?
 }
 
 public struct SuggestedPersonMatch: Equatable, Sendable {
@@ -172,9 +192,27 @@ public final class FaceClusteringEngine: @unchecked Sendable {
     @ObservationIgnored private var scannedIds = Set<String>()
     @ObservationIgnored private var clusters: [PersonCluster] = []
     @ObservationIgnored private var scanTask: Task<Void, Never>? = nil
+    /// Photos in Trash or deleted for good. `clusters` keeps trashed photos so a restore brings the
+    /// person back with their name; `people` only ever shows what is still in the library.
+    @ObservationIgnored private var ledger = MediaAvailabilityLedger()
+    @ObservationIgnored private var availabilityRevision = 0
+    /// Items whose thumbnail could not be loaded (locked vault, offline); retried on the next refresh or launch.
+    @ObservationIgnored private var unreadableIds = Set<String>()
+    @ObservationIgnored private var regroupUnnamedRequested = false
+    /// People whose cover photo was deleted and has no replacement yet: shown with a placeholder.
+    @ObservationIgnored private var coverMissingIds = Set<String>()
+    /// Already tried since photos last changed, so a failure (offline, locked vault) is not repeated in a loop.
+    @ObservationIgnored private var coverAttemptedIds = Set<String>()
+    @ObservationIgnored private var coverWorkRunning = false
+    @ObservationIgnored private var publishSeq = 0
+    @ObservationIgnored private var publishedSeq = 0
+    @ObservationIgnored private let storeQueue = DispatchQueue(label: "com.piks.ios.people.store", qos: .utility)
 
     @ObservationIgnored private let storeURL: URL
     @ObservationIgnored private let cropsDir: URL
+
+    /// Most items one scan looks at; the rest wait for the next scan or refresh.
+    public static let maxItemsPerScan = 400
 
     private struct GroupingThresholds {
         let clipFull: Float
@@ -233,13 +271,18 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         for var cl in decoded.clusters where !cl.mediaIds.isEmpty {
             guard let resolved = resolveExistingCropPath(cl.cropPath) else { continue }
             cl.cropPath = resolved
+            cl.altCropPath = cl.altCropPath.flatMap { resolveExistingCropPath($0) }
             valid.append(cl)
         }
         var removedCrops: [String] = []
         lock.withLock {
             scannedIds = Set(decoded.scannedMediaIds)
             clusters = valid
+            ledger = decoded.availability ?? MediaAvailabilityLedger()
             removedCrops = enforceNamedFaceExclusivityLocked()
+            // Replacements need the network and the vault, so wait for `retryMissingCovers`
+            coverMissingIds = Set(clusters.filter { needsReplacementCoverLocked($0) }.map(\.id))
+            coverAttemptedIds = coverMissingIds
         }
         for path in removedCrops { safeDeleteUnusedCrop(path) }
         publishPeople()
@@ -249,7 +292,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         let fname = URL(fileURLWithPath: path).lastPathComponent
         guard !fname.isEmpty else { return }
         let stillUsed: Bool = lock.withLock {
-            clusters.contains { URL(fileURLWithPath: $0.cropPath).lastPathComponent == fname }
+            clusters.contains { $0.cropFiles.contains { URL(fileURLWithPath: $0).lastPathComponent == fname } }
         }
         if !stillUsed {
             try? FileManager.default.removeItem(atPath: path)
@@ -258,19 +301,23 @@ public final class FaceClusteringEngine: @unchecked Sendable {
     }
 
     private func savePersistedStore() {
-        let snap: PersistedPeopleStore = lock.withLock {
-            PersistedPeopleStore(
-                version: 1,
-                scannedMediaIds: Array(scannedIds),
-                clusters: clusters
-            )
-        }
-        if let data = try? JSONEncoder().encode(snap) {
-            try? data.write(to: storeURL, options: .atomic)
+        // Snapshot and write on one queue so an older snapshot can never overwrite a newer one
+        storeQueue.sync {
+            let snap: PersistedPeopleStore = lock.withLock {
+                PersistedPeopleStore(
+                    version: 1,
+                    scannedMediaIds: Array(scannedIds),
+                    clusters: clusters,
+                    availability: ledger
+                )
+            }
+            if let data = try? JSONEncoder().encode(snap) {
+                try? data.write(to: storeURL, options: .atomic)
+            }
         }
     }
 
-    private func computeSuggestionsLocked(_ sorted: [PersonCluster]) -> [String: SuggestedPersonMatch] {
+    private func computeSuggestions(_ sorted: [PersonCluster]) -> [String: SuggestedPersonMatch] {
         let named = sorted.filter { !$0.name.isEmpty && !$0.embedding.isEmpty }
         guard !named.isEmpty else { return [:] }
         var result: [String: SuggestedPersonMatch] = [:]
@@ -329,20 +376,261 @@ public final class FaceClusteringEngine: @unchecked Sendable {
     }
 
     private func publishPeople() {
-        let (sorted, suggestions): ([PersonCluster], [String: SuggestedPersonMatch]) = lock.withLock {
-            let s = clusters.sorted { a, b in
+        let (seq, sorted): (Int, [PersonCluster]) = lock.withLock {
+            publishSeq += 1
+            let s = clusters.compactMap { visibleLocked($0) }.sorted { a, b in
                 let aNamed = !a.name.isEmpty
                 let bNamed = !b.name.isEmpty
                 if aNamed != bNamed { return aNamed && !bNamed }
                 if a.mediaIds.count != b.mediaIds.count { return a.mediaIds.count > b.mediaIds.count }
                 return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             }
-            return (s, computeSuggestionsLocked(s))
+            return (publishSeq, s)
         }
+        let suggestions = computeSuggestions(sorted)
         Task { @MainActor in
+            // A slower, older publish must not bring back people a newer one already removed
+            guard seq > self.publishedSeq else { return }
+            self.publishedSeq = seq
             self.people = sorted
             self.suggestionsByUnnamedId = suggestions
         }
+        refreshCovers()
+    }
+
+    // MARK: - Deleted & Restored Photos
+
+    /// What the UI may show of a person: only photos still in the library, and a cover from one of them.
+    /// Returns nil when nothing is left to show.
+    private func visibleLocked(_ cluster: PersonCluster) -> PersonCluster? {
+        let live = ledger.live(cluster.mediaIds)
+        guard !live.isEmpty else { return nil }
+        var visible = cluster
+        visible.mediaIds = live
+        if !canShowMainCoverLocked(cluster) {
+            if hasLiveAltCoverLocked(cluster), let alt = cluster.altCropPath {
+                visible.cropPath = alt
+            } else if coverMissingIds.contains(cluster.id) {
+                visible.cropPath = "" // Neutral placeholder rather than a face from a deleted photo
+            }
+        }
+        return visible
+    }
+
+    private func coverOriginLocked(_ cluster: PersonCluster) -> String? {
+        cluster.coverMediaId ?? PersonCoverPolicy.originMediaId(
+            cropFilename: URL(fileURLWithPath: cluster.cropPath).lastPathComponent,
+            mediaIds: cluster.mediaIds
+        )
+    }
+
+    private func canShowMainCoverLocked(_ cluster: PersonCluster) -> Bool {
+        PersonCoverPolicy.canShowMainCover(
+            originMediaId: coverOriginLocked(cluster),
+            customCover: cluster.customCover,
+            mediaIds: cluster.mediaIds,
+            ledger: ledger
+        )
+    }
+
+    private func hasLiveAltCoverLocked(_ cluster: PersonCluster) -> Bool {
+        guard cluster.altCropPath != nil, let origin = cluster.altCoverMediaId else { return false }
+        return ledger.isLive(origin)
+    }
+
+    private func needsReplacementCoverLocked(_ cluster: PersonCluster) -> Bool {
+        !canShowMainCoverLocked(cluster)
+            && !hasLiveAltCoverLocked(cluster)
+            && cluster.mediaIds.contains { ledger.isLive($0) }
+    }
+
+    /// Every media ID that is in Trash or deleted, for hiding cached copies elsewhere (Search).
+    public func unavailableMediaIds() -> Set<String> {
+        lock.withLock { ledger.unavailable }
+    }
+
+    public func trashedMediaIds() -> Set<String> {
+        lock.withLock { ledger.trashed }
+    }
+
+    public func markMediaTrashed(_ ids: [String]) {
+        updateAvailability { $0.markTrashed(ids) }
+    }
+
+    public func markMediaRestored(_ ids: [String]) {
+        updateAvailability { $0.markRestored(ids) }
+    }
+
+    @discardableResult
+    private func updateAvailability(_ change: (inout MediaAvailabilityLedger) -> Bool) -> Bool {
+        let changed: Bool = lock.withLock {
+            guard change(&ledger) else { return false }
+            availabilityRevision += 1
+            coverAttemptedIds.removeAll()
+            return true
+        }
+        guard changed else { return false }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            self?.publishPeople()
+            self?.savePersistedStore()
+        }
+        return true
+    }
+
+    /// Photos deleted for good: forgets their faces, drops people with nothing left, and updates the
+    /// synced copy. The IDs stay on record so an older synced copy cannot add them back.
+    public func purgeMedia(_ ids: [String]) {
+        let gone = Set(ids)
+        var cropsToDelete: [String] = []
+        var namedPeopleChanged = false
+        let changed: Bool = lock.withLock {
+            guard ledger.markPurged(ids) else { return false }
+            availabilityRevision += 1
+            coverAttemptedIds.removeAll()
+            scannedIds.subtract(gone)
+
+            var kept: [PersonCluster] = []
+            for var c in clusters {
+                let remaining = c.mediaIds.filter { !gone.contains($0) }
+                if remaining.count == c.mediaIds.count {
+                    kept.append(c)
+                    continue
+                }
+                if !c.name.isEmpty { namedPeopleChanged = true }
+                if remaining.isEmpty {
+                    cropsToDelete.append(contentsOf: c.cropFiles)
+                    continue
+                }
+                let origin = coverOriginLocked(c)
+                let mainCoverIsGone = origin.map { ledger.purged.contains($0) } ?? !c.customCover
+                if mainCoverIsGone {
+                    if hasLiveAltCoverLocked(c), let alt = c.altCropPath {
+                        cropsToDelete.append(c.cropPath)
+                        c.cropPath = alt
+                        c.coverMediaId = c.altCoverMediaId
+                        c.customCover = false
+                        c.altCropPath = nil
+                        c.altCoverMediaId = nil
+                    } else {
+                        // Remember that this cover's photo is gone until a replacement is ready
+                        c.coverMediaId = origin ?? c.mediaIds.first { gone.contains($0) }
+                    }
+                }
+                c.mediaIds = remaining
+                c.faceKeys.removeAll { gone.contains(String($0.split(separator: "@", maxSplits: 1).first ?? "")) }
+                c.rejectedMediaIds.removeAll { gone.contains($0) }
+                kept.append(c)
+            }
+            clusters = kept
+            return true
+        }
+        guard changed else { return }
+        let files = cropsToDelete
+        let shouldPush = namedPeopleChanged
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            self.publishPeople()
+            for path in files { self.safeDeleteUnusedCrop(path) }
+            self.savePersistedStore()
+            if shouldPush { await self.pushToServer() }
+        }
+    }
+
+    /// Everything needed to compare People with the server. Pass `revision` back to
+    /// `applyServerAvailability` so a check that raced with a local delete or restore is ignored.
+    public func availabilitySnapshot() -> (mediaIds: [String], trashed: Set<String>, revision: Int) {
+        lock.withLock {
+            var seen = Set<String>()
+            let ids = clusters.flatMap(\.mediaIds).filter { seen.insert($0).inserted }
+            return (ids, ledger.trashed, availabilityRevision)
+        }
+    }
+
+    public func currentAvailabilityRevision() -> Int {
+        lock.withLock { availabilityRevision }
+    }
+
+    /// Returns true when anything changed.
+    @discardableResult
+    public func applyServerAvailability(missing: [String], live: [String], revision: Int) -> Bool {
+        updateAvailability { ledger in
+            guard self.availabilityRevision == revision else { return false }
+            let hid = ledger.markTrashed(missing)
+            let restored = ledger.markRestored(live)
+            return hid || restored
+        }
+    }
+
+    /// Tries again to replace covers whose photo was deleted.
+    public func retryMissingCovers() {
+        lock.withLock { coverAttemptedIds.removeAll() }
+        refreshCovers()
+    }
+
+    /// Call after a Vault unlock: covers are retried now, photos that could not be read on the next scan.
+    public func retryUnreadable() {
+        lock.withLock { unreadableIds.removeAll() }
+        retryMissingCovers()
+    }
+
+    private func refreshCovers() {
+        let start: Bool = lock.withLock {
+            if coverWorkRunning { return false }
+            coverWorkRunning = true
+            return true
+        }
+        guard start else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            while let person = self?.nextPersonNeedingCover() {
+                await self?.makeReplacementCover(for: person)
+            }
+        }
+    }
+
+    private func nextPersonNeedingCover() -> PersonCluster? {
+        lock.withLock {
+            let next = clusters.first { !coverAttemptedIds.contains($0.id) && needsReplacementCoverLocked($0) }
+            if next == nil { coverWorkRunning = false }
+            return next
+        }
+    }
+
+    private func makeReplacementCover(for person: PersonCluster) async {
+        let candidates: [String] = lock.withLock { Array(ledger.live(person.mediaIds).suffix(6).reversed()) }
+        for mediaId in candidates {
+            guard let item = try? await api.getMedia(id: mediaId) else { continue }
+            if !(item.deletedAt ?? "").isEmpty {
+                markMediaTrashed([mediaId])
+                continue
+            }
+            guard let cgImg = await prefetcher.loadThumbnail(for: item, maxPixelSize: 1024)?.cgImage,
+                  let crop = matchingFaceCrop(cgImage: cgImg, person: person),
+                  let jpg = UIImage(cgImage: crop).jpegData(compressionQuality: 0.88) else { continue }
+            let ts = Int64(Date().timeIntervalSince1970 * 1000)
+            let url = cropsDir.appendingPathComponent("alt_\(person.id)_\(ts).jpg")
+            guard (try? jpg.write(to: url, options: .atomic)) != nil else { continue }
+
+            var unusedFile: String? = url.path
+            let saved: Bool = lock.withLock {
+                guard ledger.isLive(mediaId), let idx = clusters.firstIndex(where: { $0.id == person.id }) else { return false }
+                unusedFile = clusters[idx].altCropPath
+                clusters[idx].altCropPath = url.path
+                clusters[idx].altCoverMediaId = mediaId
+                coverMissingIds.remove(person.id)
+                return true
+            }
+            if let unusedFile { try? FileManager.default.removeItem(atPath: unusedFile) }
+            if saved {
+                savePersistedStore()
+                publishPeople()
+                return
+            }
+        }
+        lock.withLock {
+            coverMissingIds.insert(person.id)
+            coverAttemptedIds.insert(person.id)
+        }
+        publishPeople()
     }
 
     /// Per-face exclusivity: ensures a specific face already assigned to a named person NEVER
@@ -373,7 +661,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                         }
                     }
                     if remainingMedia.isEmpty {
-                        cropsToDelete.append(c.cropPath)
+                        cropsToDelete.append(contentsOf: c.cropFiles)
                     } else {
                         c.mediaIds = remainingMedia
                         c.faceKeys = remainingKeys
@@ -404,7 +692,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 }
                 if remainingMedia.count != c.mediaIds.count {
                     if remainingMedia.isEmpty {
-                        cropsToDelete.append(c.cropPath)
+                        cropsToDelete.append(contentsOf: c.cropFiles)
                     } else {
                         c.mediaIds = remainingMedia
                         kept.append(c)
@@ -468,7 +756,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 } else if named.upperEmbedding.isEmpty {
                     named.upperEmbedding = u.upperEmbedding
                 }
-                if u.cropPath != named.cropPath { cropsToDelete.append(u.cropPath) }
+                cropsToDelete.append(contentsOf: u.cropFiles.filter { $0 != named.cropPath })
                 toRemove.append(i)
             }
         }
@@ -517,13 +805,17 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 target.faceKeys = mergedKeys
                 target.rejectedMediaIds = mergedRejected
                 target.exemplars = combineExemplars(exA, exB, sameKind: sameKind, maxCount: 16)
-                if !target.customCover && current.customCover {
+                // The target can be someone hidden because all their photos are in Trash
+                let targetCoverIsGone = !canShowMainCoverLocked(target) && canShowMainCoverLocked(current)
+                if (!target.customCover && current.customCover) || targetCoverIsGone {
                     cropsToDelete.append(target.cropPath)
                     target.cropPath = current.cropPath
-                    target.customCover = true
+                    target.coverMediaId = coverOriginLocked(current)
+                    target.customCover = current.customCover
                 } else if current.cropPath != target.cropPath {
                     cropsToDelete.append(current.cropPath)
                 }
+                if let alt = current.altCropPath { cropsToDelete.append(alt) }
                 if sameKind && target.embedding.count == current.embedding.count {
                     target.embedding = averageNormalized(target.embedding, current.embedding)
                 }
@@ -545,6 +837,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 cropsToDelete.append(contentsOf: enforceNamedFaceExclusivityLocked())
                 result = clusters.first(where: { $0.id == namedId }) ?? result
             }
+            result = result.map { visibleLocked($0) ?? $0 }
         }
         for del in cropsToDelete {
             try? FileManager.default.removeItem(atPath: del)
@@ -621,7 +914,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 clusters.remove(at: srcIdx)
             } else {
                 clusters[srcIdx] = src
-                updatedSource = src
+                updatedSource = visibleLocked(src)
             }
 
             if hasTarget {
@@ -658,7 +951,8 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                             exemplars: [vec],
                             upperEmbedding: [],
                             customCover: false,
-                            faceKeys: movedKeys
+                            faceKeys: movedKeys,
+                            coverMediaId: mediaId
                         )
                     )
                 }
@@ -700,7 +994,15 @@ public final class FaceClusteringEngine: @unchecked Sendable {
 
             var mergedAny = false
             lock.withLock {
-                for rec in payload.people where !rec.name.isEmpty && !rec.mediaIds.isEmpty {
+                for rec in payload.people where !rec.name.isEmpty {
+                    // Photos deleted for good on this device stay gone even if the synced copy is older
+                    let recMediaIds = ledger.withoutPurged(rec.mediaIds)
+                    guard !recMediaIds.isEmpty else { continue }
+                    let recFaceKeys = rec.faceKeys.filter {
+                        !ledger.purged.contains(String($0.split(separator: "@", maxSplits: 1).first ?? ""))
+                    }
+                    let recCoverIsLive = rec.coverMediaId.map { ledger.isLive($0) } ?? true
+
                     func restoreCropFile() -> String? {
                         guard let b64 = rec.cropJpegB64, let bytes = Data(base64Encoded: b64) else { return nil }
                         let outURL = cropsDir.appendingPathComponent("sync_\(rec.id.prefix(12))_\(bytes.count).jpg")
@@ -718,23 +1020,25 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                         for r in rec.rejectedMediaIds where !mergedRej.contains(r) { mergedRej.append(r) }
                         let rejSet = Set(mergedRej)
                         var mergedMedia = local.mediaIds
-                        for mid in rec.mediaIds where !mergedMedia.contains(mid) { mergedMedia.append(mid) }
+                        for mid in recMediaIds where !mergedMedia.contains(mid) { mergedMedia.append(mid) }
                         mergedMedia.removeAll { rejSet.contains($0) }
                         var mergedKeys = local.faceKeys
-                        for fk in rec.faceKeys where !mergedKeys.contains(fk) { mergedKeys.append(fk) }
+                        for fk in recFaceKeys where !mergedKeys.contains(fk) { mergedKeys.append(fk) }
 
                         if local.embeddingKind == rec.embeddingKind && local.embedding.count == rec.embedding.count && !rec.embedding.isEmpty {
                             let exA = local.exemplars.isEmpty ? [local.embedding] : local.exemplars
                             let exB = rec.exemplars.isEmpty ? [rec.embedding] : rec.exemplars
                             local.exemplars = combineExemplars(exA, exB, sameKind: true, maxCount: 16)
                         }
-                        if (!local.customCover && rec.customCover) || !FileManager.default.fileExists(atPath: local.cropPath) {
+                        let takesCustomCover = !local.customCover && rec.customCover && recCoverIsLive
+                        if takesCustomCover || !FileManager.default.fileExists(atPath: local.cropPath) {
                             if let restored = restoreCropFile() {
                                 local.cropPath = restored
+                                local.coverMediaId = rec.coverMediaId
                             }
                         }
                         if local.name.isEmpty { local.name = rec.name }
-                        local.customCover = local.customCover || rec.customCover
+                        local.customCover = local.customCover || takesCustomCover
                         local.mediaIds = mergedMedia
                         local.faceKeys = mergedKeys
                         local.rejectedMediaIds = mergedRej
@@ -746,14 +1050,15 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                                 id: rec.id,
                                 name: rec.name,
                                 cropPath: restored,
-                                mediaIds: rec.mediaIds,
+                                mediaIds: recMediaIds,
                                 embedding: rec.embedding,
                                 embeddingKind: rec.embeddingKind,
                                 exemplars: rec.exemplars.isEmpty ? (rec.embedding.isEmpty ? [] : [rec.embedding]) : rec.exemplars,
                                 upperEmbedding: rec.upperEmbedding,
                                 customCover: rec.customCover,
-                                faceKeys: rec.faceKeys,
-                                rejectedMediaIds: rec.rejectedMediaIds
+                                faceKeys: recFaceKeys,
+                                rejectedMediaIds: rec.rejectedMediaIds,
+                                coverMediaId: rec.coverMediaId
                             )
                         )
                         mergedAny = true
@@ -779,7 +1084,17 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         defer { mk.resetBytes(in: 0..<mk.count) }
         do {
             let namedSnapshot: [PersonCluster] = lock.withLock {
-                Array(clusters.filter { !$0.name.isEmpty && !$0.mediaIds.isEmpty }.prefix(120))
+                clusters.filter { !$0.name.isEmpty && !$0.mediaIds.isEmpty }.prefix(120).map { cluster in
+                    // Trashed photos stay in the synced copy, so a restore on any device keeps the name
+                    var p = cluster
+                    p.coverMediaId = coverOriginLocked(cluster)
+                    if !canShowMainCoverLocked(cluster), hasLiveAltCoverLocked(cluster), let alt = cluster.altCropPath {
+                        p.cropPath = alt
+                        p.coverMediaId = cluster.altCoverMediaId
+                        p.customCover = false
+                    }
+                    return p
+                }
             }
             let records: [SyncedPersonRecord] = namedSnapshot.map { p in
                 var cropB64: String? = nil
@@ -798,7 +1113,8 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                     exemplars: Array(p.exemplars.prefix(16)),
                     upperEmbedding: p.upperEmbedding,
                     customCover: p.customCover,
-                    cropJpegB64: cropB64
+                    cropJpegB64: cropB64,
+                    coverMediaId: p.coverMediaId
                 )
             }
             let payload = SyncedPeoplePayload(
@@ -835,34 +1151,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         }
         guard let target = targetSnapshot else { return nil }
 
-        let boxes = detectFaceBoxes(cgImage: cgImg)
-        let chosenCG: CGImage?
-        if boxes.count == 1 {
-            chosenCG = cropFace(cgImage: cgImg, normalizedBox: boxes[0])
-        } else if boxes.count > 1 {
-            let exList = target.exemplars.isEmpty ? [target.embedding] : target.exemplars
-            var bestCrop: CGImage? = nil
-            var bestScore: Float = -2
-            for box in boxes.prefix(6) {
-                guard let cImg = cropFace(cgImage: cgImg, normalizedBox: box) else { continue }
-                let score: Float
-                if target.embeddingKind == "clip", let vec = smartSearch.encodeFaceCropEmbedding(cgImage: cImg) {
-                    score = exList.filter { $0.count == vec.count }.map { cosine(vec, $0) }.max() ?? -1
-                } else {
-                    let vec = computeFaceDescriptor(cgImage: cImg)
-                    score = exList.filter { $0.count == vec.count }.map { cosine(vec, $0) }.max() ?? -1
-                }
-                if score > bestScore {
-                    bestScore = score
-                    bestCrop = cImg
-                }
-            }
-            chosenCG = bestCrop ?? cropCenterSquare(cgImage: cgImg)
-        } else {
-            chosenCG = cropCenterSquare(cgImage: cgImg)
-        }
-
-        guard let finalCG = chosenCG,
+        guard let finalCG = matchingFaceCrop(cgImage: cgImg, person: target) ?? cropCenterSquare(cgImage: cgImg),
               let jpg = UIImage(cgImage: finalCG).jpegData(compressionQuality: 0.88) else {
             return nil
         }
@@ -871,24 +1160,51 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         let newURL = cropsDir.appendingPathComponent("cover_\(personId)_\(ts).jpg")
         guard (try? jpg.write(to: newURL, options: .atomic)) != nil else { return nil }
 
-        var oldCropToDelete: String? = nil
+        var oldCropsToDelete: [String] = []
         var updatedCluster: PersonCluster? = nil
         lock.withLock {
             if let idx = clusters.firstIndex(where: { $0.id == personId }) {
-                let oldPath = clusters[idx].cropPath
-                if oldPath != newURL.path { oldCropToDelete = oldPath }
+                oldCropsToDelete = clusters[idx].cropFiles.filter { $0 != newURL.path }
                 clusters[idx].cropPath = newURL.path
+                clusters[idx].coverMediaId = item.id
                 clusters[idx].customCover = true
-                updatedCluster = clusters[idx]
+                clusters[idx].altCropPath = nil
+                clusters[idx].altCoverMediaId = nil
+                updatedCluster = visibleLocked(clusters[idx])
             }
         }
-        if let del = oldCropToDelete {
+        for del in oldCropsToDelete {
             try? FileManager.default.removeItem(atPath: del)
         }
         savePersistedStore()
         publishPeople()
         await pushToServer()
         return updatedCluster
+    }
+
+    /// Crops the face in a photo that belongs to `person` (the closest match when there are several).
+    private func matchingFaceCrop(cgImage: CGImage, person: PersonCluster) -> CGImage? {
+        let boxes = detectFaceBoxes(cgImage: cgImage)
+        if boxes.count == 1 { return cropFace(cgImage: cgImage, normalizedBox: boxes[0]) }
+
+        let exList = person.exemplars.isEmpty ? [person.embedding] : person.exemplars
+        var bestCrop: CGImage? = nil
+        var bestScore: Float = -2
+        for box in boxes.prefix(6) {
+            guard let cImg = cropFace(cgImage: cgImage, normalizedBox: box) else { continue }
+            let score: Float
+            if person.embeddingKind == "clip", let vec = smartSearch.encodeFaceCropEmbedding(cgImage: cImg) {
+                score = exList.filter { $0.count == vec.count }.map { cosine(vec, $0) }.max() ?? -1
+            } else {
+                let vec = computeFaceDescriptor(cgImage: cImg)
+                score = exList.filter { $0.count == vec.count }.map { cosine(vec, $0) }.max() ?? -1
+            }
+            if score > bestScore {
+                bestScore = score
+                bestCrop = cImg
+            }
+        }
+        return bestCrop
     }
 
     private func cropCenterSquare(cgImage: CGImage) -> CGImage? {
@@ -949,11 +1265,19 @@ public final class FaceClusteringEngine: @unchecked Sendable {
 
     public func clearAll(alsoClearServer: Bool = false) {
         scanTask?.cancel()
-        lock.withLock {
+        let seq: Int = lock.withLock {
             scannedIds.removeAll()
             clusters.removeAll()
+            ledger = MediaAvailabilityLedger()
+            availabilityRevision += 1
+            unreadableIds.removeAll()
+            coverMissingIds.removeAll()
+            coverAttemptedIds.removeAll()
+            regroupUnnamedRequested = false
+            publishSeq += 1
+            return publishSeq
         }
-        try? FileManager.default.removeItem(at: storeURL)
+        storeQueue.sync { try? FileManager.default.removeItem(at: storeURL) }
         if let files = try? FileManager.default.contentsOfDirectory(at: cropsDir, includingPropertiesForKeys: nil) {
             for f in files { try? FileManager.default.removeItem(at: f) }
         }
@@ -963,12 +1287,31 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             }
         }
         Task { @MainActor in
+            self.publishedSeq = max(self.publishedSeq, seq)
             self.people = []
             self.scanning = false
             self.scannedCount = 0
             self.totalToScan = 0
             self.syncedWithAccount = false
         }
+    }
+
+    /// Items no scan has looked at yet, leaving out anything in Trash.
+    public func unscannedItems(from items: [MediaItem]) -> [MediaItem] {
+        lock.withLock {
+            items.filter {
+                ($0.deletedAt ?? "").isEmpty && ledger.isLive($0.id)
+                    && !scannedIds.contains($0.id) && !unreadableIds.contains($0.id)
+            }
+        }
+    }
+
+    /// Call before a pull-to-refresh scan. The scan then also joins unnamed groups that turn out to be
+    /// the same person, and tries photos and covers that could not be loaded earlier. Named people keep
+    /// their name and every photo they already have; new photos of them can still be added.
+    public func prepareForRefresh() {
+        lock.withLock { regroupUnnamedRequested = true }
+        retryUnreadable()
     }
 
     public func scanLibrary(items: [MediaItem], forceRescan: Bool = false, preserveNamed: Bool = true) {
@@ -992,9 +1335,12 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                         let namedAnchors = self.clusters.filter { !$0.name.isEmpty }
                         self.clusters = namedAnchors
                         for anchor in namedAnchors {
-                            keptCropNames.insert(URL(fileURLWithPath: anchor.cropPath).lastPathComponent)
+                            for file in anchor.cropFiles {
+                                keptCropNames.insert(URL(fileURLWithPath: file).lastPathComponent)
+                            }
                         }
                         self.scannedIds.removeAll()
+                        self.unreadableIds.removeAll()
                     }
                     if let files = try? FileManager.default.contentsOfDirectory(at: self.cropsDir, includingPropertiesForKeys: nil) {
                         for f in files {
@@ -1009,6 +1355,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                     self.lock.withLock {
                         self.clusters.removeAll()
                         self.scannedIds.removeAll()
+                        self.unreadableIds.removeAll()
                     }
                     if let files = try? FileManager.default.contentsOfDirectory(at: self.cropsDir, includingPropertiesForKeys: nil) {
                         for f in files { try? FileManager.default.removeItem(at: f) }
@@ -1017,12 +1364,13 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 }
             }
             // Include BOTH photos AND videos (excluding anything currently in Trash)
-            let pending: [MediaItem] = self.lock.withLock {
-                Array(items.filter { ($0.deletedAt ?? "").isEmpty && !self.scannedIds.contains($0.id) }.prefix(400))
-            }
+            let pending = Array(self.unscannedItems(from: items).prefix(Self.maxItemsPerScan))
             if pending.isEmpty {
                 let removed = self.lock.withLock { self.enforceNamedFaceExclusivityLocked() }
                 for p in removed { try? FileManager.default.removeItem(atPath: p) }
+                if self.regroupUnnamedIfRequested(thresholds: self.resolveThresholds()) {
+                    self.savePersistedStore()
+                }
                 self.publishPeople()
                 return
             }
@@ -1035,7 +1383,10 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             var done = 0
             for item in pending {
                 if Task.isCancelled { break }
-                if let thumb = await self.prefetcher.loadThumbnail(for: item, maxPixelSize: 1024),
+                // May have been deleted since the scan started
+                let stillInLibrary = self.lock.withLock { self.ledger.isLive(item.id) }
+                if stillInLibrary,
+                   let thumb = await self.prefetcher.loadThumbnail(for: item, maxPixelSize: 1024),
                    let cgImg = thumb.cgImage {
                     let boxes = self.detectFaceBoxes(cgImage: cgImg)
                     for (fIdx, box) in boxes.prefix(6).enumerated() {
@@ -1084,8 +1435,11 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                             thresholds: thresholds
                         )
                     }
+                    self.lock.withLock { _ = self.scannedIds.insert(item.id) }
+                } else if stillInLibrary {
+                    // Not scanned (e.g. the vault is locked), so a later refresh must try it again
+                    self.lock.withLock { _ = self.unreadableIds.insert(item.id) }
                 }
-                self.lock.withLock { _ = self.scannedIds.insert(item.id) }
                 done += 1
                 if done % 4 == 0 || done == pending.count {
                     self.publishPeople()
@@ -1099,6 +1453,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             if thresholds.allowConsolidate {
                 self.consolidateSimilarClusters(thresholds: thresholds)
             }
+            self.regroupUnnamedIfRequested(thresholds: thresholds)
             let cleanupCrops = self.lock.withLock { self.enforceNamedFaceExclusivityLocked() }
             for p in cleanupCrops { try? FileManager.default.removeItem(atPath: p) }
             self.savePersistedStore()
@@ -1106,6 +1461,85 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             await self.pushToServer()
             await MainActor.run { self.scanning = false }
         }
+    }
+
+    /// Joins unnamed groups that clearly show the same person, using the faces already on record.
+    /// Never touches named people, and never joins two groups that appear in the same photo.
+    /// Returns true when any groups were joined.
+    @discardableResult
+    private func regroupUnnamedIfRequested(thresholds: GroupingThresholds) -> Bool {
+        let unnamed: [PersonCluster] = lock.withLock {
+            guard regroupUnnamedRequested else { return [] }
+            regroupUnnamedRequested = false
+            return clusters.filter { $0.name.isEmpty }.sorted { $0.mediaIds.count > $1.mediaIds.count }
+        }
+        guard unnamed.count > 1 else { return false }
+
+        // Compare outside the lock; it can take a moment with many groups
+        var groups = unnamed
+        var absorbed = Set<Int>()
+        var plan: [(keep: String, join: String)] = []
+        for i in groups.indices where !absorbed.contains(i) {
+            for j in groups.indices where j > i && !absorbed.contains(j) {
+                guard shouldJoinUnnamed(groups[i], groups[j], thresholds: thresholds) else { continue }
+                groups[i] = joined(groups[i], groups[j])
+                absorbed.insert(j)
+                plan.append((keep: groups[i].id, join: groups[j].id))
+            }
+        }
+        guard !plan.isEmpty else { return false }
+
+        var cropsToDelete: [String] = []
+        let changed: Bool = lock.withLock {
+            var any = false
+            for step in plan {
+                // Skip anything the user named or changed in the meantime
+                guard let keepIdx = clusters.firstIndex(where: { $0.id == step.keep && $0.name.isEmpty }),
+                      let joinIdx = clusters.firstIndex(where: { $0.id == step.join && $0.name.isEmpty }),
+                      Set(clusters[keepIdx].mediaIds).isDisjoint(with: clusters[joinIdx].mediaIds) else { continue }
+                cropsToDelete.append(contentsOf: clusters[joinIdx].cropFiles)
+                clusters[keepIdx] = joined(clusters[keepIdx], clusters[joinIdx])
+                clusters.remove(at: joinIdx)
+                any = true
+            }
+            return any
+        }
+        for path in cropsToDelete { safeDeleteUnusedCrop(path) }
+        return changed
+    }
+
+    private func shouldJoinUnnamed(_ a: PersonCluster, _ b: PersonCluster, thresholds: GroupingThresholds) -> Bool {
+        guard a.embeddingKind == b.embeddingKind, a.embedding.count == b.embedding.count else { return false }
+        let needed: Float = (a.embeddingKind == "clip" ? thresholds.clipFull : thresholds.descFull) + 0.02
+        // Cheap check first: groups that are far apart on average are not worth comparing face by face
+        guard cosine(a.embedding, b.embedding) >= needed - 0.15,
+              Set(a.mediaIds).isDisjoint(with: b.mediaIds),
+              Set(a.rejectedMediaIds).isDisjoint(with: b.mediaIds),
+              Set(b.rejectedMediaIds).isDisjoint(with: a.mediaIds) else { return false }
+        let exA = a.exemplars.isEmpty ? [a.embedding] : a.exemplars
+        let exB = b.exemplars.isEmpty ? [b.embedding] : b.exemplars
+        return exA.contains { va in
+            exB.contains { vb in va.count == vb.count && cosine(va, vb) >= needed }
+        }
+    }
+
+    private func joined(_ a: PersonCluster, _ b: PersonCluster) -> PersonCluster {
+        var out = a
+        out.mediaIds.append(contentsOf: b.mediaIds.filter { !a.mediaIds.contains($0) })
+        out.faceKeys.append(contentsOf: b.faceKeys.filter { !a.faceKeys.contains($0) })
+        out.rejectedMediaIds.append(contentsOf: b.rejectedMediaIds.filter { !a.rejectedMediaIds.contains($0) })
+        out.embedding = averageNormalized(a.embedding, b.embedding)
+        out.exemplars = combineExemplars(
+            a.exemplars.isEmpty ? [a.embedding] : a.exemplars,
+            b.exemplars.isEmpty ? [b.embedding] : b.exemplars,
+            sameKind: true
+        )
+        if a.upperEmbedding.isEmpty {
+            out.upperEmbedding = b.upperEmbedding
+        } else if a.upperEmbedding.count == b.upperEmbedding.count {
+            out.upperEmbedding = averageNormalized(a.upperEmbedding, b.upperEmbedding)
+        }
+        return out
     }
 
     /// Stage 1 real-human geometry + Apple Vision face capture quality + landmark verification.
@@ -1270,6 +1704,11 @@ public final class FaceClusteringEngine: @unchecked Sendable {
 
         var handled = false
         lock.withLock {
+            // Deleted for good while it was being scanned
+            if ledger.purged.contains(mediaId) {
+                handled = true
+                return
+            }
             // If this exact face in this photo/video is already claimed by a named person, do not duplicate it
             if clusters.contains(where: { !$0.name.isEmpty && $0.faceKeys.contains(faceKey) }) {
                 handled = true
@@ -1322,7 +1761,8 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         if let jpg = UIImage(cgImage: cropCG).jpegData(compressionQuality: 0.86),
            (try? jpg.write(to: outURL, options: .atomic)) != nil {
             lock.withLock {
-                if clusters.contains(where: { !$0.name.isEmpty && $0.faceKeys.contains(faceKey) }) {
+                if ledger.purged.contains(mediaId)
+                    || clusters.contains(where: { !$0.name.isEmpty && $0.faceKeys.contains(faceKey) }) {
                     try? FileManager.default.removeItem(at: outURL)
                     return
                 }
@@ -1336,7 +1776,8 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                         embeddingKind: kind,
                         exemplars: [vec],
                         upperEmbedding: upperVec,
-                        faceKeys: [faceKey]
+                        faceKeys: [faceKey],
+                        coverMediaId: mediaId
                     )
                 )
             }

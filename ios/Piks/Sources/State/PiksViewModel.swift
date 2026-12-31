@@ -220,6 +220,14 @@ public enum ActiveAppSheet: Identifiable {
     }
 }
 
+/// One search result and why it is shown. Results are listed in ranking order, best match first.
+public struct RankedSearchResult: Identifiable, Equatable {
+    public let item: MediaItem
+    public let relevance: SearchRelevance
+
+    public var id: String { item.id }
+}
+
 @Observable
 @MainActor
 public final class PiksViewModel {
@@ -263,6 +271,14 @@ public final class PiksViewModel {
     public var smartSearchHits: [SmartSearchHit] = []
     @ObservationIgnored private var smartSearchItemCache: [String: MediaItem] = [:]
     @ObservationIgnored private var smartSearchTask: Task<Void, Never>? = nil
+    /// The query `items` was last loaded for, so results left over from an older query are not labelled as matches.
+    @ObservationIgnored private var itemsQuery = ""
+    /// Goes up when photos are deleted, restored or looked up, so People and Search pages redraw.
+    private var libraryLookupVersion = 0
+    @ObservationIgnored private var availabilityCheckRunning = false
+    @ObservationIgnored private var lastAvailabilityCheck = Date.distantPast
+    /// Photos check-exists does not list but that can still be opened (for example from a shared album).
+    @ObservationIgnored private var confirmedLiveIds = Set<String>()
     public var loadingMedia = false
     public var refreshing = false
     public var albums: [AlbumSummary] = []
@@ -727,15 +743,6 @@ public final class PiksViewModel {
     public var adminSettings: SystemSettings? = nil
     public var adminLoading = false
 
-    // Cross-tab Settings modal trigger (e.g., Library -> People -> Tune grouping)
-    public var openSettingsNonce: Int = 0
-    public var pendingOpenSmartSearchSheet: Bool = false
-
-    public func requestOpenPeopleGroupingSettings() {
-        pendingOpenSmartSearchSheet = true
-        openSettingsNonce += 1
-    }
-
     public func regroupPeopleNow(preserveNamed: Bool = true) {
         var seen = Set<String>()
         var all: [MediaItem] = []
@@ -790,85 +797,355 @@ public final class PiksViewModel {
         }
     }
 
-    /// Applies client-side filtering across unlocked encrypted items (filenames, cameras, lenses, tags, places)
-    /// and merges on-device Smart Search (MobileCLIP-S0 + Apple Vision OCR) hits when a search query is active.
+    /// The current section's items, or the ranked search results while a query is active.
     public var displayedItems: [MediaItem] {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return items }
-        // Reference metaVersion so SwiftUI re-evaluates when batch decryption completes
-        _ = vault.metaVersion
-
-        let hitScoreById = Dictionary(uniqueKeysWithValues: smartSearchHits.map { ($0.mediaId, $0.score) })
-        let matchedPersonMediaIds = Set(matchingPeople.flatMap(\.mediaIds))
-
-        let standardMatches: [MediaItem] = items.filter { item in
-            if matchedPersonMediaIds.contains(item.id) { return true }
-            if hitScoreById[item.id] != nil { return true }
-            if !item.isEncrypted { return true }
-            guard vault.isUnlocked(), let meta = vault.getCachedMetadata(mediaId: item.id) else {
-                return !vault.isUnlocked()
-            }
-            if meta.filename.lowercased().contains(q) { return true }
-            if meta.tags.contains(where: { $0.lowercased().contains(q) }) { return true }
-            if let desc = meta.description, desc.lowercased().contains(q) { return true }
-            if let exif = meta.exif {
-                if exif.cameraMake?.lowercased().contains(q) == true { return true }
-                if exif.cameraModel?.lowercased().contains(q) == true { return true }
-                if exif.lensModel?.lowercased().contains(q) == true { return true }
-                if let place = container.placeNameResolver.cachedLabel(lat: exif.latitude, lng: exif.longitude),
-                   place.lowercased().contains(q) { return true }
-            }
-            if let aids = item.albumIds {
-                let allAlbs = albums + sharedAlbums
-                if aids.contains(where: { aid in allAlbs.first(where: { $0.id == aid })?.name.lowercased().contains(q) == true }) {
-                    return true
-                }
-            }
-            return false
-        }
-
-        guard !smartSearchHits.isEmpty || !matchedPersonMediaIds.isEmpty else { return standardMatches }
-
-        var merged: [MediaItem] = []
-        var seen = Set<String>()
-        var pool: [String: MediaItem] = [:]
-        for p in placesItems { pool[p.id] = p }
-        for it in items { pool[it.id] = it }
-
-        // Named People matches first so searching a person's name always surfaces all their photos
-        if !matchedPersonMediaIds.isEmpty {
-            for person in matchingPeople {
-                for mid in person.mediaIds {
-                    if let found = pool[mid] ?? smartSearchItemCache[mid],
-                       seen.insert(found.id).inserted,
-                       matchesActiveSectionAndFilters(found) {
-                        merged.append(found)
-                    }
-                }
-            }
-        }
-
-        // Smart Search hits ranked by similarity/OCR relevance next
-        for hit in smartSearchHits {
-            if let found = pool[hit.mediaId] ?? smartSearchItemCache[hit.mediaId],
-               seen.insert(found.id).inserted {
-                if matchesActiveSectionAndFilters(found) {
-                    merged.append(found)
-                }
-            }
-        }
-        // Append any traditional filename/tag/EXIF matches not already included
-        for item in standardMatches where seen.insert(item.id).inserted {
-            merged.append(item)
-        }
-        return merged
+        guard !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return items }
+        return rankedSearchResults.map(\.item)
     }
 
-    private func matchesActiveSectionAndFilters(_ item: MediaItem) -> Bool {
+    /// Search results, best match first: people by name, words found in the photo, then filename, tag,
+    /// album and place matches, then visual matches by similarity. Combines the server's results with
+    /// decrypted details of encrypted items and on-device Smart Search (MobileCLIP-S0 + Apple Vision OCR).
+    public var rankedSearchResults: [RankedSearchResult] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return [] }
+        // Reference both so SwiftUI re-evaluates when batch decryption completes or photos are deleted
+        _ = vault.metaVersion
+        _ = libraryLookupVersion
+
+        let inTrash = section == .trash
+        let unlocked = vault.isUnlocked()
+        let hitsById = Dictionary(smartSearchHits.map { ($0.mediaId, $0.relevance) }, uniquingKeysWith: { first, _ in first })
+        let personMediaIds = matchingPeople.flatMap(\.mediaIds)
+        let personMediaIdSet = Set(personMediaIds)
+        let albumNames = Dictionary((albums + sharedAlbums).map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+
+        func relevance(of item: MediaItem) -> SearchRelevance? {
+            let smart = hitsById[item.id]
+            if personMediaIdSet.contains(item.id) {
+                return SearchRelevance(tier: .person, similarity: smart?.similarity)
+            }
+            let details = searchableDetails(for: item, unlocked: unlocked, albumNames: albumNames)
+                .relevance(query: q, similarity: smart?.similarity)
+            if let smart, let details { return smart.tier < details.tier ? smart : details }
+            return smart ?? details
+        }
+
+        var people: [(element: MediaItem, relevance: SearchRelevance)] = []
+        var others: [(element: MediaItem, relevance: SearchRelevance)] = []
+        var seen = Set<String>()
+        func add(_ item: MediaItem, _ relevance: SearchRelevance) {
+            guard seen.insert(item.id).inserted else { return }
+            if relevance.tier == .person {
+                people.append((element: item, relevance: relevance))
+            } else {
+                others.append((element: item, relevance: relevance))
+            }
+        }
+
+        // Coming from Trash, `items` still holds deleted photos until the new results arrive
+        for item in items where (inTrash || (item.deletedAt ?? "").isEmpty) && matchesTypeFilters(item) {
+            if let match = relevance(of: item) {
+                add(item, match)
+            } else if !item.isEncrypted {
+                // The server found it by something it does not tell us about
+                add(item, SearchRelevance(tier: itemsQuery == q ? .partialDetails : .unverified))
+            } else if !unlocked {
+                // Nothing can be checked until the Vault is unlocked
+                add(item, SearchRelevance(tier: .unverified))
+            }
+        }
+        // People and Smart Search matches beyond what the server returned
+        if !inTrash {
+            for item in loadedItems(ids: personMediaIds + smartSearchHits.map(\.mediaId)) where matchesActiveSectionAndFilters(item) {
+                if let match = relevance(of: item) { add(item, match) }
+            }
+        }
+
+        people.sort { Self.isNewer($0.element, $1.element) }
+        return SearchRanker.rank(people + others).map { RankedSearchResult(item: $0.element, relevance: $0.relevance) }
+    }
+
+    /// Everything written about an item that a query can match. Encrypted items need an unlocked Vault.
+    private func searchableDetails(for item: MediaItem, unlocked: Bool, albumNames: [String: String]) -> SearchableDetails {
+        let meta = item.isEncrypted && unlocked ? vault.getCachedMetadata(mediaId: item.id) : nil
+        let exif = item.isEncrypted ? meta?.exif : item.exif
+        let place = container.placeNameResolver.cachedLabel(lat: exif?.latitude, lng: exif?.longitude)
+        return SearchableDetails(
+            tags: item.isEncrypted ? (meta?.tags ?? []) : item.tags,
+            albumNames: (item.albumIds ?? []).compactMap { albumNames[$0] },
+            places: [item.placeName, place].compactMap { $0 },
+            description: meta?.description,
+            filename: item.isEncrypted ? meta?.filename : item.filename,
+            camera: [exif?.cameraMake, exif?.cameraModel, exif?.lensModel].compactMap { $0 }
+        )
+    }
+
+    private static func isNewer(_ a: MediaItem, _ b: MediaItem) -> Bool {
+        a.takenAt != b.takenAt ? a.takenAt > b.takenAt : a.id < b.id
+    }
+
+    /// Items already loaded somewhere in the app, leaving out anything in Trash or deleted.
+    private func loadedItems(ids: [String]) -> [MediaItem] {
+        guard !ids.isEmpty else { return [] }
+        let unavailable = container.faceClustering.unavailableMediaIds()
+        let listed = Dictionary((items + placesItems).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return ids.compactMap { id in
+            guard !unavailable.contains(id),
+                  let item = listed[id] ?? smartSearchItemCache[id],
+                  (item.deletedAt ?? "").isEmpty else { return nil }
+            return item
+        }
+    }
+
+    // MARK: - People Pages
+
+    /// A person's photos that are loaded so far, newest first.
+    public func loadedPhotos(of person: PersonCluster) -> [MediaItem] {
+        _ = libraryLookupVersion
+        return loadedItems(ids: person.mediaIds).sorted { Self.isNewer($0, $1) }
+    }
+
+    /// Looks up a person's photos that are not loaded yet (older parts of the library), so none are missing.
+    public func loadMissingPhotos(of person: PersonCluster) async {
+        func missingIds() -> [String] {
+            let loaded = Set(loadedItems(ids: person.mediaIds).map(\.id))
+            return person.mediaIds.filter { !loaded.contains($0) }
+        }
+        var missing = missingIds()
+        // Going through the library page by page is quicker than asking for many photos one at a time
+        if missing.count > 40 {
+            var cursor: String? = nil
+            for _ in 0..<40 {
+                guard let resp = try? await container.api.listMedia(cursor: cursor, limit: 250) else { break }
+                for it in resp.items where (it.deletedAt ?? "").isEmpty { smartSearchItemCache[it.id] = it }
+                libraryLookupVersion += 1
+                missing = missingIds()
+                guard !missing.isEmpty, let next = resp.nextCursor, !next.isEmpty, !resp.items.isEmpty else { break }
+                cursor = next
+            }
+        }
+        guard !missing.isEmpty, !Task.isCancelled else { return }
+        let revision = container.faceClustering.currentAvailabilityRevision()
+        let found = await lookUpMedia(ids: Array(missing.suffix(300)))
+        cacheLookedUp(found.live)
+        applyServerAvailability(missing: found.unavailable, live: [], revision: revision)
+    }
+
+    /// Pull-to-refresh on People: finds photos no scan has looked at yet and regroups unnamed faces.
+    /// Named people keep their name and photos; new photos of them can still be added.
+    public func refreshPeople() async {
+        guard user != nil else { return }
+        let faces = container.faceClustering
+        await reconcileMediaAvailability(force: true)
+        faces.prepareForRefresh()
+        // A running scan regroups unnamed faces when it finishes; its progress is already on screen
+        guard !faces.scanning else { return }
+
+        let unlocked = vault.isUnlocked()
+        var fresh: [MediaItem] = []
+        var anyItems: [MediaItem] = []
+        var skippedLocked = false
+        var failed = false
+        var cursor: String? = nil
+        for _ in 0..<40 {
+            guard let resp = try? await container.api.listMedia(cursor: cursor, limit: 250) else {
+                failed = true
+                break
+            }
+            if anyItems.isEmpty { anyItems = resp.items }
+            for it in resp.items { smartSearchItemCache[it.id] = it }
+            for it in faces.unscannedItems(from: resp.items) {
+                if it.isEncrypted && !unlocked {
+                    skippedLocked = true
+                } else {
+                    fresh.append(it)
+                }
+            }
+            if fresh.count >= FaceClusteringEngine.maxItemsPerScan { break }
+            guard let next = resp.nextCursor, !next.isEmpty, !resp.items.isEmpty else { break }
+            cursor = next
+        }
+
+        // With nothing new to scan this only regroups the unnamed faces found earlier
+        faces.scanLibrary(items: fresh.isEmpty ? anyItems : fresh, forceRescan: false)
+        if skippedLocked {
+            showToast("Unlock your Vault to look for people in encrypted photos")
+        } else if fresh.isEmpty {
+            showToast(failed ? "Couldn't check for new photos. Try again when you're online." : "No new photos to scan")
+        }
+    }
+
+    // MARK: - Deleted & Restored Photos
+
+    // Every way of deleting or restoring photos ends in one of these three, so People, their counts and
+    // covers, and Search always agree with the library.
+
+    private func mediaWasTrashed(_ ids: [String]) {
+        container.faceClustering.markMediaTrashed(ids)
+        libraryLookupVersion += 1
+    }
+
+    private func mediaWasRestored(_ ids: [String]) {
+        container.faceClustering.markMediaRestored(ids)
+        libraryLookupVersion += 1
+    }
+
+    private func mediaWasPurged(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        container.faceClustering.purgeMedia(ids)
+        for id in ids { smartSearchItemCache.removeValue(forKey: id) }
+        let gone = Set(ids)
+        smartSearchHits.removeAll { gone.contains($0.mediaId) }
+        libraryLookupVersion += 1
+        Task.detached(priority: .utility) { [container] in
+            container.smartSearch.removeFromIndex(mediaIds: ids)
+        }
+    }
+
+    /// Applies what the server said about some photos, unless something was deleted or restored here in the meantime.
+    private func applyServerAvailability(missing: [String], live: [String], revision: Int) {
+        if container.faceClustering.applyServerAvailability(missing: missing, live: live, revision: revision) {
+            libraryLookupVersion += 1
+        }
+    }
+
+    private func cacheLookedUp(_ found: [MediaItem]) {
+        guard !found.isEmpty else { return }
+        for item in found { smartSearchItemCache[item.id] = item }
+        if vault.isUnlocked() {
+            vault.warmDecryptedMetadata(for: found.filter(\.isEncrypted))
+        }
+        libraryLookupVersion += 1
+    }
+
+    /// Picks up photos deleted or restored on another device, which the server does not announce.
+    /// Only hides and unhides: people are never forgotten because of this check.
+    public func reconcileMediaAvailability(force: Bool = false) async {
+        guard user != nil, !availabilityCheckRunning,
+              force || Date().timeIntervalSince(lastAvailabilityCheck) > 60 else { return }
+        availabilityCheckRunning = true
+        defer { availabilityCheckRunning = false }
+        if force { confirmedLiveIds.removeAll() }
+
+        let faces = container.faceClustering
+        let before = faces.availabilitySnapshot()
+        guard let trash = await listTrashIds() else { return }
+
+        var suspects: [String] = []
+        let unlisted = Array(Set(before.mediaIds).union(before.trashed).subtracting(trash.ids))
+        if let existing = await existingMediaIds(among: unlisted) {
+            suspects = unlisted.filter { id in
+                // Hidden here but still on the server, or shown here but not known to the server
+                let hidden = before.trashed.contains(id)
+                return hidden == existing.contains(id) && (hidden || !confirmedLiveIds.contains(id))
+            }
+        }
+        let found = await lookUpMedia(ids: Array(suspects.prefix(300)))
+        confirmedLiveIds.formUnion(found.live.map(\.id))
+        applyServerAvailability(
+            missing: Array(trash.ids) + found.unavailable,
+            live: found.live.map(\.id),
+            revision: before.revision
+        )
+        lastAvailabilityCheck = Date()
+        faces.retryMissingCovers()
+    }
+
+    /// Hides search hits that were deleted on another device since they were indexed.
+    private func hideDeletedElsewhere(among ids: [String]) async {
+        let revision = container.faceClustering.currentAvailabilityRevision()
+        guard let existing = await existingMediaIds(among: ids) else { return }
+        let suspects = ids.filter { !existing.contains($0) && !confirmedLiveIds.contains($0) }
+        let found = await lookUpMedia(ids: suspects)
+        confirmedLiveIds.formUnion(found.live.map(\.id))
+        applyServerAvailability(missing: found.unavailable, live: [], revision: revision)
+    }
+
+    /// After Empty Trash: forgets the photos that are really gone from the server.
+    private func forgetEmptiedTrash() async {
+        let trashed = container.faceClustering.trashedMediaIds()
+        guard !trashed.isEmpty, let trash = await listTrashIds(), trash.complete else { return }
+        let candidates = Array(trashed.subtracting(trash.ids))
+        guard let existing = await existingMediaIds(among: candidates) else { return }
+        mediaWasPurged(candidates.filter { !existing.contains($0) })
+    }
+
+    /// Returns nil when Trash could not be listed at all.
+    private func listTrashIds() async -> (ids: Set<String>, complete: Bool)? {
+        var ids = Set<String>()
+        var cursor: String? = nil
+        for page in 0..<40 {
+            guard let resp = try? await container.api.listMedia(cursor: cursor, limit: 250, trash: true) else {
+                return page == 0 ? nil : (ids: ids, complete: false)
+            }
+            ids.formUnion(resp.items.map(\.id))
+            guard let next = resp.nextCursor, !next.isEmpty, !resp.items.isEmpty else { return (ids: ids, complete: true) }
+            cursor = next
+        }
+        return (ids: ids, complete: false)
+    }
+
+    /// Returns nil when offline or when the server is too old to answer.
+    private func existingMediaIds(among ids: [String]) async -> Set<String>? {
+        var existing = Set<String>()
+        var offset = 0
+        while offset < ids.count {
+            let end = min(offset + 500, ids.count)
+            guard let found = try? await container.api.checkMediaExists(ids: Array(ids[offset..<end])) else { return nil }
+            existing.formUnion(found)
+            offset = end
+        }
+        return existing
+    }
+
+    /// Asks the server about each item. Items it could not answer for (offline) are in neither list.
+    private func lookUpMedia(ids: [String]) async -> (live: [MediaItem], unavailable: [String]) {
+        let api = container.api
+        var live: [MediaItem] = []
+        var unavailable: [String] = []
+        var offset = 0
+        while offset < ids.count && !Task.isCancelled {
+            let end = min(offset + 6, ids.count)
+            let answers = await withTaskGroup(of: (id: String, item: MediaItem?, gone: Bool).self) { group in
+                for id in ids[offset..<end] {
+                    group.addTask {
+                        do {
+                            let item = try await api.getMedia(id: id)
+                            return (id: id, item: item, gone: !(item.deletedAt ?? "").isEmpty)
+                        } catch let err as ApiException where err.status == 404 || err.status == 410 {
+                            return (id: id, item: nil, gone: true)
+                        } catch {
+                            return (id: id, item: nil, gone: false)
+                        }
+                    }
+                }
+                var collected: [(id: String, item: MediaItem?, gone: Bool)] = []
+                for await answer in group { collected.append(answer) }
+                return collected
+            }
+            for answer in answers {
+                if answer.gone {
+                    unavailable.append(answer.id)
+                } else if let item = answer.item {
+                    live.append(item)
+                }
+            }
+            offset = end
+        }
+        return (live: live, unavailable: unavailable)
+    }
+
+    private func matchesTypeFilters(_ item: MediaItem) -> Bool {
         if typeFilter == "photo" && item.isVideo { return false }
         if typeFilter == "video" && !item.isVideo { return false }
         if encFilter == "true" && !item.isEncrypted { return false }
         if encFilter == "false" && item.isEncrypted { return false }
+        return true
+    }
+
+    private func matchesActiveSectionAndFilters(_ item: MediaItem) -> Bool {
+        guard matchesTypeFilters(item) else { return false }
         if section == .favorites || (section == .albums && activeSmartAlbum == .favorites) {
             if !item.isFavorite { return false }
         }
@@ -1628,6 +1905,8 @@ public final class PiksViewModel {
         settings.setSmartSearchLastSyncIso("")
         smartSearchHits = []
         smartSearchItemCache = [:]
+        confirmedLiveIds = []
+        lastAvailabilityCheck = .distantPast
         container.database.clearAllTasks()
         container.prefetcher.clearMemoryCaches()
         container.mediaCache.clearAll()
@@ -1722,6 +2001,7 @@ public final class PiksViewModel {
         await loadMedia(reset: true)
         await loadMemories()
         await checkActiveEmptyTrashJob()
+        Task { await reconcileMediaAvailability() }
 
         PiksNotificationManager.shared.requestAuthorizationIfNeeded()
         startNotificationPolling()
@@ -1892,7 +2172,9 @@ public final class PiksViewModel {
                 await loadPlaces()
                 await loadDeviceFolders()
             }
+            Task { await reconcileMediaAvailability() }
         case .search:
+            Task { await reconcileMediaAvailability() }
             if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 triggerImmediateSmartSearch()
                 Task { await loadMedia(reset: true) }
@@ -1994,22 +2276,20 @@ public final class PiksViewModel {
         smartSearchTask?.cancel()
         smartSearchTask = Task { [weak self] in
             guard let self else { return }
-            let hits = await self.container.smartSearch.search(query: query)
+            let faces = self.container.faceClustering
+            let deleted = self.section == .trash ? [] : faces.unavailableMediaIds()
+            let hits = await self.container.smartSearch.search(query: query, excluding: deleted)
             guard !Task.isCancelled else { return }
             // Fetch metadata for any top smart-search matches not yet in our local item cache
             let knownIds = Set(self.items.map(\.id)).union(self.smartSearchItemCache.keys)
             let missing = hits.map(\.mediaId).filter { !knownIds.contains($0) }.prefix(24)
-            for mid in missing {
-                if Task.isCancelled { return }
-                if let fetched = try? await self.container.api.getMedia(id: mid) {
-                    self.smartSearchItemCache[fetched.id] = fetched
-                    if self.vault.isUnlocked() && fetched.isEncrypted {
-                        self.vault.warmDecryptedMetadata(for: [fetched])
-                    }
-                }
-            }
+            let revision = faces.currentAvailabilityRevision()
+            let found = await self.lookUpMedia(ids: Array(missing))
+            self.cacheLookedUp(found.live)
+            self.applyServerAvailability(missing: found.unavailable, live: [], revision: revision)
             guard !Task.isCancelled else { return }
             self.smartSearchHits = hits
+            await self.hideDeletedElsewhere(among: hits.map(\.mediaId))
         }
     }
 
@@ -2040,9 +2320,8 @@ public final class PiksViewModel {
                 action: "trash",
                 vaultUnlocked: vault.isUnlocked()
             )
-            let idSet = Set(ids)
-            items.removeAll { idSet.contains($0.id) }
-            placesItems.removeAll { idSet.contains($0.id) }
+            mediaWasTrashed(ids)
+            removeItemsFromLocalState(ids: ids)
             showToast("Moved \(ids.count) \(ids.count == 1 ? "item" : "items") to Trash")
             if let fresh = try? await container.api.me() {
                 user = fresh
@@ -2192,6 +2471,8 @@ public final class PiksViewModel {
         let targetAlbumId = selectedAlbumId
         let targetSmartAlbum = activeSmartAlbum
 
+        let availabilityRevision = container.faceClustering.currentAvailabilityRevision()
+
         loadingMedia = true
         defer {
             if mediaLoadGeneration == gen {
@@ -2222,6 +2503,7 @@ public final class PiksViewModel {
             // Drop stale responses if user navigated to another album or tab while in flight
             guard mediaLoadGeneration == gen else { return }
             serverUnreachable = false
+            itemsQuery = trimmedQuery.lowercased()
             if reset {
                 items = resp.items
             } else {
@@ -2235,9 +2517,14 @@ public final class PiksViewModel {
             if vault.isUnlocked() {
                 vault.warmDecryptedMetadata(for: resp.items)
             }
-            for it in resp.items {
+            // Listings also tell us what was deleted or restored on another device
+            let inTrash = resp.items.filter { targetSection == .trash || !($0.deletedAt ?? "").isEmpty }.map(\.id)
+            let inTrashSet = Set(inTrash)
+            let live = resp.items.filter { !inTrashSet.contains($0.id) }
+            for it in live {
                 smartSearchItemCache[it.id] = it
             }
+            applyServerAvailability(missing: inTrash, live: live.map(\.id), revision: availabilityRevision)
             if reset && trimmedQuery.isEmpty && settings.smartSearchEnabled && targetSection != .trash {
                 if container.smartSearch.areCompiledModelsPresent() {
                     container.smartSearch.indexLibrary(items: resp.items)
@@ -2447,6 +2734,7 @@ public final class PiksViewModel {
     }
 
     private func applyMovedToTrash(ids: [String]) async {
+        mediaWasTrashed(ids)
         container.database.deleteBackedUp(serverMediaIds: ids)
         refreshLocalDbSnapshots()
         await animateRemovalFromLocalState(ids: ids)
@@ -2503,6 +2791,7 @@ public final class PiksViewModel {
         guard !ids.isEmpty else { return }
         do {
             _ = try await container.api.bulkMediaAction(ids: ids, action: "restore")
+            mediaWasRestored(ids)
             if section == .trash {
                 await animateRemovalFromLocalState(ids: ids)
             }
@@ -2540,6 +2829,7 @@ public final class PiksViewModel {
                     vaultUnlocked: self.vault.isUnlocked()
                 )
             }
+            self.mediaWasPurged(ids)
             self.container.database.deleteBackedUp(serverMediaIds: ids)
             self.refreshLocalDbSnapshots()
             await self.animateRemovalFromLocalState(ids: ids)
@@ -2586,6 +2876,7 @@ public final class PiksViewModel {
                     let status = try await self.container.api.getEmptyTrashStatus()
                     self.emptyTrashJob = status
                     if status == nil || status?.isRunning == false {
+                        await self.forgetEmptiedTrash()
                         await self.refreshUserProfile()
                         if self.section == .trash { await self.loadMedia(reset: true) }
                         if let st = status, st.status == "completed" {
@@ -3725,6 +4016,7 @@ public final class PiksViewModel {
 
         // Warm metadata for already-loaded encrypted items on background GCD queue
         vault.warmDecryptedMetadata(for: items)
+        container.faceClustering.retryUnreadable()
 
         let currentAlbums = albums + sharedAlbums
         let currentSection = section
