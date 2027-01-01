@@ -344,10 +344,15 @@ public struct PasswordConfirmSheet: View {
     let request: PasswordPromptRequest
 
     @State private var password = ""
+    @State private var typedWord = ""
+
+    private var isReady: Bool {
+        !password.isEmpty && (!request.needsTypedDelete || PiksPermanentDeletion.isConfirmed(typedWord))
+    }
 
     public var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
+            ScrollView {
                 PiksCard {
                     Text(request.title)
                         .font(.piks(16, weight: .bold))
@@ -356,6 +361,9 @@ public struct PasswordConfirmSheet: View {
                         .font(.piks(13))
                         .foregroundStyle(c.muted)
 
+                    if request.needsTypedDelete {
+                        TypedDeleteConfirmation(text: $typedWord)
+                    }
                     PiksPasswordField("Account password", text: $password)
 
                     if let err = vm.passwordPromptError {
@@ -367,7 +375,7 @@ public struct PasswordConfirmSheet: View {
                         icon: "trash.fill",
                         loading: vm.passwordPromptSubmitting,
                         danger: true,
-                        disabled: password.isEmpty
+                        disabled: !isReady
                     ) {
                         Task {
                             vm.passwordPromptSubmitting = true
@@ -382,9 +390,8 @@ public struct PasswordConfirmSheet: View {
                         }
                     }
                 }
-                Spacer()
+                .padding(16)
             }
-            .padding(16)
             .background(c.canvas)
             .navigationTitle("Confirm Action")
             .navigationBarTitleDisplayMode(.inline)
@@ -393,6 +400,53 @@ public struct PasswordConfirmSheet: View {
                     Button("Cancel") { vm.passwordPrompt = nil }
                 }
             }
+        }
+    }
+}
+
+/// The word "delete" with a copy button, and the field to type or paste it into.
+private struct TypedDeleteConfirmation: View {
+    @Environment(\.piksColors) private var c
+    @Binding var text: String
+
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("To confirm, type or paste this word and enter your account password:")
+                .font(.piks(13))
+                .foregroundStyle(c.muted)
+            HStack(spacing: 8) {
+                Text(PiksPermanentDeletion.word)
+                    .font(.piksMono(.callout, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                Spacer(minLength: 0)
+                Button {
+                    UIPasteboard.general.string = PiksPermanentDeletion.word
+                    PiksHaptics.success()
+                    copied = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        Text(copied ? "Copied" : "Copy")
+                            .lineLimit(1)
+                    }
+                    .font(.piks(13, weight: .semibold))
+                    .foregroundStyle(copied ? c.success : c.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .background(c.surfaceSubtle)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            PiksTextField("Type \(PiksPermanentDeletion.word)", text: $text)
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            copied = false
         }
     }
 }

@@ -1,12 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Launcher icon grounds. Keep in step with PiksAppIcons.kt. -->
+<!-- Launcher icon grounds: under the white mark, and under the dark one. Keep in step with PiksAppIcons.kt. -->
 <resources>
-    <color name="app_icon_blue">#3F7BF2</color>
-    <color name="app_icon_blush">#E5628A</color>
-    <color name="app_icon_coral">#EA6130</color>
-    <color name="app_icon_crimson">#A5142F</color>
-    <color name="app_icon_violet">#7A55E0</color>
-    <color name="app_icon_green">#1E8757</color>
-    <color name="app_icon_amber">#CC7D00</color>
-    <color name="app_icon_ink">#1E2030</color>
+    <color name="app_icon_blue_light">#3F7BF2</color>
+    <color name="app_icon_blue_dark">#6BA0FF</color>
+    <color name="app_icon_blush_light">#E5628A</color>
+    <color name="app_icon_blush_dark">#F8B4C2</color>
+    <color name="app_icon_coral_light">#EA6130</color>
+    <color name="app_icon_coral_dark">#FF9A76</color>
+    <color name="app_icon_crimson_light">#A5142F</color>
+    <color name="app_icon_crimson_dark">#E8485F</color>
+    <color name="app_icon_violet_light">#7A55E0</color>
+    <color name="app_icon_violet_dark">#AD94FF</color>
+    <color name="app_icon_green_light">#1E8757</color>
+    <color name="app_icon_green_dark">#55C48D</color>
+    <color name="app_icon_amber_light">#CC7D00</color>
+    <color name="app_icon_amber_dark">#FFBC2E</color>
+    <color name="app_icon_ink_light">#1E2030</color>
+    <color name="app_icon_ink_dark">#9AA1B9</color>
 </resources>

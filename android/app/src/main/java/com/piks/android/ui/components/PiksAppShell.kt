@@ -151,6 +151,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -926,12 +927,15 @@ private fun PiksProfileMenuSheet(
                 }
             }
 
-            Text(
-                text = "App v${BuildConfig.VERSION_NAME} · Server v$serverVer",
-                style = MaterialTheme.typography.labelSmall,
-                color = c.subtle,
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "App v${BuildConfig.VERSION_NAME} · Server v$serverVer",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.subtle,
+                    textAlign = TextAlign.Center,
+                )
+                PiksLegalLinks()
+            }
         }
     }
 }

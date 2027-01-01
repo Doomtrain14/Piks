@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Generate the Piks app icons for iOS: one icon set per color, each with a light, dark and tinted 1024 px version.
+"""Generate the Piks app icons for iOS: three icon sets per color, each with a light, dark and tinted 1024 px version.
+
+The Auto set follows the Home Screen. The Light and Dark sets name the same icon for both modes, so iOS never makes
+its own dark version of it.
 
 The mark comes from Android's ic_piks_mark.xml and the colors from PiksAppIcons.swift, so neither is repeated here.
 """
@@ -14,7 +17,9 @@ from PIL import Image, ImageDraw
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS_DIR = ROOT / "Piks" / "Resources" / "Assets.xcassets"
 COLORS = ROOT / "Packages" / "PiksCore" / "Sources" / "PiksCore" / "Models" / "PiksAppIcons.swift"
-MARK = ROOT.parent / "android" / "app" / "src" / "main" / "res" / "drawable" / "ic_piks_mark.xml"
+ANDROID_RES = ROOT.parent / "android" / "app" / "src" / "main" / "res"
+MARK = ANDROID_RES / "drawable" / "ic_piks_mark.xml"
+MARK_PATHS = ANDROID_RES / "values" / "piks_mark.xml"
 
 SIZE = 1024
 SUPERSAMPLING = 4
@@ -26,8 +31,11 @@ WHITE = 0xFFFFFF
 INK = 0x1E2030
 # iOS recolors the tinted version by brightness, so it is the same gray for every color
 TINTED_GROUND = 0x222222
+INFO = {"author": "xcode", "version": 1}
 
 Point = tuple[float, float]
+# Color of the ground and of the mark on it
+Look = tuple[int, int]
 
 
 def flatten(path_data: str) -> list[Point]:
@@ -88,11 +96,12 @@ def draw_mask() -> Image.Image:
     mask = Image.new("L", (dim, dim), 0)
     draw = ImageDraw.Draw(mask)
     android = "{http://schemas.android.com/apk/res/android}"
+    path_data = {f"@string/{s.get('name')}": s.text or "" for s in ET.parse(MARK_PATHS).getroot().iter("string")}
 
     for path in ET.parse(MARK).getroot().iter("path"):
         points = [
             ((x + MARK_ORIGIN[0]) * unit, (y + MARK_ORIGIN[1]) * unit)
-            for x, y in flatten(path.get(f"{android}pathData", ""))
+            for x, y in flatten(path_data[path.get(f"{android}pathData", "")])
         ]
         if path.get(f"{android}fillColor"):
             draw.polygon(points, fill=255)
@@ -119,36 +128,40 @@ def write_json(path: pathlib.Path, content: dict) -> None:
 
 def main() -> None:
     icons = re.findall(
-        r'PiksAppIcon\(id: "\w+", name: "[^"]+", lightGround: 0x(\w{6}), darkGround: 0x(\w{6}), '
-        r'alternateIconName: (?:nil|"(\w+)")\)',
+        r'PiksAppIcon\(id: "(\w+)", name: "[^"]+", lightGround: 0x(\w{6}), darkGround: 0x(\w{6})\)',
         COLORS.read_text(encoding="utf-8"),
     )
     if not icons:
         raise SystemExit(f"No icon colors found in {COLORS}")
     mask = draw_mask()
-    info = {"author": "xcode", "version": 1}
-    write_json(ASSETS_DIR / "Contents.json", {"info": info})
+    write_json(ASSETS_DIR / "Contents.json", {"info": INFO})
 
-    for light, dark, alternate in icons:
-        name = alternate or "AppIcon"
-        folder = ASSETS_DIR / f"{name}.appiconset"
-        folder.mkdir(parents=True, exist_ok=True)
-        images = []
-        for suffix, appearance, ground, mark in (
-            ("", None, int(light, 16), WHITE),
-            ("-Dark", "dark", int(dark, 16), INK),
-            ("-Tinted", "tinted", TINTED_GROUND, WHITE),
-        ):
-            image = Image.new("RGB", (SIZE, SIZE), rgb(ground))
-            image.paste(rgb(mark), (0, 0), mask)
-            filename = f"{name}{suffix}.png"
-            image.save(folder / filename, format="PNG", optimize=True)
-            entry = {"filename": filename, "idiom": "universal", "platform": "ios", "size": f"{SIZE}x{SIZE}"}
-            if appearance:
-                entry["appearances"] = [{"appearance": "luminosity", "value": appearance}]
-            images.append(entry)
-        write_json(folder / "Contents.json", {"images": images, "info": info})
-        print(f"Generated {folder}")
+    tinted = (TINTED_GROUND, WHITE)
+    for index, (color, light_ground, dark_ground) in enumerate(icons):
+        light = (int(light_ground, 16), WHITE)
+        dark = (int(dark_ground, 16), INK)
+        # The names PiksAppIconChoice expects; the first color on Auto is the app's own icon
+        name = f"AppIcon{color.capitalize()}"
+        write_icon_set("AppIcon" if index == 0 else name, mask, light, dark, tinted)
+        write_icon_set(f"{name}Light", mask, light, light, tinted)
+        write_icon_set(f"{name}Dark", mask, dark, dark, tinted)
+
+
+def write_icon_set(name: str, mask: Image.Image, light: Look, dark: Look, tinted: Look) -> None:
+    folder = ASSETS_DIR / f"{name}.appiconset"
+    folder.mkdir(parents=True, exist_ok=True)
+    images = []
+    for suffix, appearance, (ground, mark) in (("", None, light), ("-Dark", "dark", dark), ("-Tinted", "tinted", tinted)):
+        image = Image.new("RGB", (SIZE, SIZE), rgb(ground))
+        image.paste(rgb(mark), (0, 0), mask)
+        filename = f"{name}{suffix}.png"
+        image.save(folder / filename, format="PNG", optimize=True)
+        entry = {"filename": filename, "idiom": "universal", "platform": "ios", "size": f"{SIZE}x{SIZE}"}
+        if appearance:
+            entry["appearances"] = [{"appearance": "luminosity", "value": appearance}]
+        images.append(entry)
+    write_json(folder / "Contents.json", {"images": images, "info": INFO})
+    print(f"Generated {folder}")
 
 
 if __name__ == "__main__":

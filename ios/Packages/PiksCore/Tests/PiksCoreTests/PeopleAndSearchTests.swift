@@ -165,10 +165,10 @@ final class PeopleAndSearchTests: XCTestCase {
 
         let store = SettingsStore(suiteName: suiteName)
         XCTAssertEqual(store.peopleGridColumns, 3)
-        store.setPeopleGridColumns(4)
-        XCTAssertEqual(SettingsStore(suiteName: suiteName).peopleGridColumns, 4)
+        store.setPeopleGridColumns(5)
+        XCTAssertEqual(SettingsStore(suiteName: suiteName).peopleGridColumns, 5)
         store.setPeopleGridColumns(9)
-        XCTAssertEqual(store.peopleGridColumns, 4)
+        XCTAssertEqual(store.peopleGridColumns, 5)
         store.setPeopleGridColumns(1)
         XCTAssertEqual(SettingsStore(suiteName: suiteName).peopleGridColumns, 2)
     }

@@ -164,7 +164,6 @@ public struct GalleryScreen: View {
     @State private var showFilterSheet = false
     @State private var showLeaveSharedConfirm = false
     @State private var showDeleteAlbumConfirm = false
-    @State private var showEmptyTrashConfirm = false
 
     @State private var timelineCache = GalleryTimelineCache()
     @State private var scrubberModel = GalleryScrubberModel()
@@ -369,14 +368,6 @@ public struct GalleryScreen: View {
         }
         .sheet(isPresented: $showFilterSheet) {
             GalleryFilterSheet(vm: vm)
-        }
-        .alert("Empty Trash?", isPresented: $showEmptyTrashConfirm) {
-            Button("Cancel", role: .cancel) {}
-            Button("Empty Trash", role: .destructive) {
-                vm.requestEmptyTrash()
-            }
-        } message: {
-            Text("Permanently delete all items in Trash? You'll be asked to confirm with your account password.")
         }
         .alert("Leave Shared Album?", isPresented: $showLeaveSharedConfirm) {
             Button("Cancel", role: .cancel) {}
@@ -775,7 +766,8 @@ public struct GalleryScreen: View {
                 Spacer()
                 if count > 0 && vm.emptyTrashJob?.isRunning != true {
                     Button {
-                        showEmptyTrashConfirm = true
+                        PiksHaptics.tap()
+                        vm.requestEmptyTrash(itemCount: count, sizeBytes: bytes)
                     } label: {
                         Text("Empty")
                             .font(.piks(12.5, weight: .bold))

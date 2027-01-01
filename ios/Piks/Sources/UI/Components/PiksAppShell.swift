@@ -1309,17 +1309,20 @@ private struct PiksProfileMenuSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(c.border, lineWidth: 1))
 
-                Text("App v\(appVersion) · Server v\(serverVer)")
-                    .font(.piks(.caption2))
-                    .foregroundStyle(c.subtle)
-                    .monospacedDigit()
-                    .padding(.top, 2)
+                VStack(spacing: 0) {
+                    Text("App v\(appVersion) · Server v\(serverVer)")
+                        .font(.piks(.caption2))
+                        .foregroundStyle(c.subtle)
+                        .monospacedDigit()
+                        .padding(.top, 2)
+                    PiksLegalLinks()
+                }
             }
             .padding(16)
         }
         .background(c.surface)
-        // The offer makes the menu taller than half a screen; open high enough to still show Sign out
-        .presentationDetents(offer == nil ? [.medium, .large] : [.fraction(0.66), .large])
+        // Opens high enough for the links at the bottom; the offer needs more room
+        .presentationDetents([.fraction(offer == nil ? 0.58 : 0.7), .large])
         .task {
             // Localized App Store price for the offer; the built-in price shows until it arrives
             if storageOffer != nil, vm.billing.productsById.isEmpty {

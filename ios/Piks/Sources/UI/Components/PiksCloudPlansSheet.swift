@@ -261,6 +261,9 @@ struct PiksCloudPlansSheet: View {
                             .font(.piks(11.5))
                             .foregroundStyle(c.subtle)
                             .padding(.top, 2)
+
+                        // The App Store requires the terms and the privacy policy where subscriptions are sold
+                        PiksLegalLinks()
                     }
                     .padding(20)
                 }

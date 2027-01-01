@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import com.piks.android.data.prefs.GridDensity
+import com.piks.android.data.prefs.SettingsStore
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
@@ -127,7 +128,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -920,14 +926,9 @@ private fun LibrarySubHeader(
             .padding(bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp),
-        ) {
+        HeaderBar {
             Row(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onBack)
                     .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
@@ -944,6 +945,7 @@ private fun LibrarySubHeader(
                     style = MaterialTheme.typography.bodyMedium,
                     color = c.accent,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 1,
                 )
             }
 
@@ -954,14 +956,9 @@ private fun LibrarySubHeader(
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 86.dp),
             )
 
-            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                trailing?.invoke()
-            }
+            Box { trailing?.invoke() }
         }
         if (!subtitle.isNullOrBlank()) {
             Text(
@@ -974,6 +971,42 @@ private fun LibrarySubHeader(
             )
         }
     }
+}
+
+/** Lays out back button, title and actions. A long title moves off center and shortens before it reaches the others. */
+@Composable
+private fun HeaderBar(content: @Composable () -> Unit) {
+    Layout(content = content, modifier = Modifier.fillMaxWidth()) { (backItem, titleItem, actionsItem), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val gap = 6.dp.roundToPx()
+        val width = constraints.maxWidth
+        val back = backItem.measure(loose)
+        val actions = actionsItem.measure(loose)
+        val left = back.width + gap
+        val right = width - actions.width - gap
+        val title = titleItem.measure(loose.copy(maxWidth = (right - left).coerceAtLeast(0)))
+        val height = maxOf(40.dp.roundToPx(), back.height, title.height, actions.height)
+        layout(width, height) {
+            fun Placeable.placeAt(x: Int) = placeRelative(x, (height - this.height) / 2)
+            back.placeAt(0)
+            title.placeAt(((width - title.width) / 2).coerceAtMost(right - title.width).coerceAtLeast(left))
+            actions.placeAt(width - actions.width)
+        }
+    }
+}
+
+/** Number of photos under a face; [short] leaves the word to screen readers. */
+@Composable
+private fun PersonCount(count: Int, noun: String, short: Boolean) {
+    val full = "$count ${if (count == 1) noun else "${noun}s"}"
+    Text(
+        text = if (short) "$count" else full,
+        style = MaterialTheme.typography.labelSmall,
+        color = PiksThemeColors.current.subtle,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.semantics { contentDescription = full },
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -1144,6 +1177,7 @@ private fun LibraryPeopleSubView(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (fixMode) Color.White else c.ink,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
                                 )
                             }
                             if (fixMode) {
@@ -1151,6 +1185,7 @@ private fun LibraryPeopleSubView(
                                     text = "Tap any item to move or remove it",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = c.accent,
+                                    modifier = Modifier.weight(1f),
                                 )
                             }
                         }
@@ -1299,6 +1334,9 @@ private fun LibraryPeopleSubView(
             val unnamedPeople = remember(peopleState.people) {
                 peopleState.people.filter { it.name.isBlank() }
             }
+            // Five columns only have room for one short line each
+            val narrow = gridColumns >= 5
+            val nameStyle = if (narrow) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium
             val facesRevealKey = remember(gridColumns, peopleState.people.size) { "people_faces_${gridColumns}_${peopleState.people.size}" }
             val refreshState = rememberPullToRefreshState()
             PullToRefreshBox(
@@ -1328,7 +1366,7 @@ private fun LibraryPeopleSubView(
                     top = 8.dp + topClearance,
                     bottom = 24.dp + bottomClearance,
                 ),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "people-hdr") {
@@ -1342,15 +1380,7 @@ private fun LibraryPeopleSubView(
                         onBack = onBack,
                         trailing = {
                             IconButton(
-                                onClick = {
-                                    onGridColumnsChange(
-                                        when (gridColumns) {
-                                            3 -> 4
-                                            4 -> 2
-                                            else -> 3
-                                        },
-                                    )
-                                },
+                                onClick = { onGridColumnsChange(SettingsStore.nextPeopleGridColumns(gridColumns)) },
                                 modifier = Modifier.size(34.dp),
                             ) {
                                 Icon(Icons.Outlined.GridView, contentDescription = "Resize faces grid", tint = c.muted, modifier = Modifier.size(19.dp))
@@ -1427,17 +1457,13 @@ private fun LibraryPeopleSubView(
                                 )
                                 Text(
                                     text = person.name,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = nameStyle,
                                     color = c.ink,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    text = "${person.photoCount} ${if (person.photoCount == 1) "photo" else "photos"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.subtle,
-                                )
+                                PersonCount(person.photoCount, noun = "photo", short = narrow)
                             }
                         }
                     }
@@ -1498,7 +1524,7 @@ private fun LibraryPeopleSubView(
                                 )
                                 if (suggestion != null) {
                                     Text(
-                                        text = "Probably ${suggestion.name}?",
+                                        text = if (narrow) "${suggestion.name}?" else "Probably ${suggestion.name}?",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = c.accent,
                                         fontWeight = FontWeight.Bold,
@@ -1507,7 +1533,11 @@ private fun LibraryPeopleSubView(
                                         textAlign = TextAlign.Center,
                                     )
                                     Text(
-                                        text = "${suggestion.similarityPct}% · ${person.photoCount} ${if (person.photoCount == 1) "item" else "items"}",
+                                        text = if (narrow) {
+                                            "${suggestion.similarityPct}%"
+                                        } else {
+                                            "${suggestion.similarityPct}% · ${person.photoCount} ${if (person.photoCount == 1) "item" else "items"}"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = c.muted,
                                         maxLines = 1,
@@ -1520,29 +1550,31 @@ private fun LibraryPeopleSubView(
                                             .clickable {
                                                 onRenamePerson(person.id, suggestion.name)
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                                            .padding(horizontal = if (narrow) 6.dp else 10.dp, vertical = 3.dp),
                                     ) {
-                                        Text(
-                                            text = "Accept",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = c.accentInk,
-                                            fontWeight = FontWeight.Bold,
-                                        )
+                                        // Large text doesn't fit under a small face
+                                        if (narrow && LocalDensity.current.fontScale > 1.3f) {
+                                            Icon(Icons.Outlined.Check, contentDescription = "Accept", tint = c.accentInk, modifier = Modifier.size(20.dp))
+                                        } else {
+                                            Text(
+                                                text = "Accept",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = c.accentInk,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
                                 } else {
                                     Text(
                                         text = "Add name",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = nameStyle,
                                         color = c.muted,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text(
-                                        text = "${person.photoCount} ${if (person.photoCount == 1) "item" else "items"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = c.subtle,
-                                    )
+                                    PersonCount(person.photoCount, noun = "item", short = narrow)
                                 }
                             }
                         }

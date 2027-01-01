@@ -289,7 +289,8 @@ fun PiksCloudPlansSheet(
                 style = MaterialTheme.typography.labelSmall,
                 color = c.subtle,
             )
-            Spacer(Modifier.height(14.dp))
+            PiksLegalLinks()
+            Spacer(Modifier.height(2.dp))
         }
     }
 }

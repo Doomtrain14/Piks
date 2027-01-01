@@ -24,6 +24,24 @@ class PiksAppIconsTest {
     }
 
     @Test
+    fun `launcher entries keep their names so home screen icons survive updates`() {
+        fun alias(icon: PiksAppIcon, theme: PiksAppIconTheme) = PiksAppIconChoice(icon, theme).launcherAlias
+        assertEquals("MainActivity", alias(blue, PiksAppIconTheme.AUTO))
+        assertEquals("AppIconBlueLight", alias(blue, PiksAppIconTheme.LIGHT))
+        assertEquals("AppIconCoral", alias(coral, PiksAppIconTheme.AUTO))
+        assertEquals("AppIconCoralDark", alias(coral, PiksAppIconTheme.DARK))
+    }
+
+    @Test
+    fun `finds the choice behind the launcher entry that is on`() {
+        for (choice in PiksAppIcons.choices) {
+            assertEquals(choice, PiksAppIcons.choiceForAlias("com.piks.android.${choice.launcherAlias}"))
+        }
+        assertEquals(PiksAppIcons.defaultChoice, PiksAppIcons.choiceForAlias("com.piks.android.Gone"))
+        assertEquals(PiksAppIcons.defaultChoice, PiksAppIcons.choiceForAlias(null))
+    }
+
+    @Test
     fun `any paid plan unlocks every color`() {
         for (plan in PiksCloudPlans.paid) assertEquals(plan.id, emptyList<String>(), locked(plan.id))
         assertEquals(emptyList<String>(), locked("PRO"))
@@ -50,7 +68,7 @@ class PiksAppIconsTest {
     }
 
     @Test
-    fun `the picker is hidden on self-hosted servers except for admins`() {
+    fun `colors are hidden on self-hosted servers except for admins`() {
         assertEquals(PiksAppIcons.all, PiksAppIcons.listed(blue, isCloudServer = true, isAdmin = false))
         assertEquals(PiksAppIcons.all, PiksAppIcons.listed(blue, isCloudServer = false, isAdmin = true))
         assertEquals(emptyList<PiksAppIcon>(), PiksAppIcons.listed(blue, isCloudServer = false, isAdmin = false))
@@ -64,16 +82,35 @@ class PiksAppIconsTest {
     }
 
     @Test
-    fun `every color has its launcher entry and only the default one starts enabled`() {
+    fun `every choice has its launcher entry and only the default one starts enabled`() {
         val manifest = File("src/main/AndroidManifest.xml").readText()
-        val entries = Regex("<activity-alias(.*?)>", RegexOption.DOT_MATCHES_ALL).findAll(manifest).associate { match ->
-            fun attribute(name: String) = Regex("android:$name=\"([^\"]*)\"").find(match.groupValues[1])?.groupValues?.get(1)
-            attribute("name") to attribute("enabled")
-        }
+        val entries = Regex("<activity-alias(.*?)</activity-alias>", RegexOption.DOT_MATCHES_ALL).findAll(manifest)
+            .map { it.groupValues[1] }
+            .filter { "android.intent.category.LAUNCHER" in it }
+            .associate { attribute(it, "name") to listOf(attribute(it, "enabled"), attribute(it, "icon")) }
         assertEquals(
-            PiksAppIcons.all.associate { ".${it.launcherAlias}" to (it == blue).toString() },
+            PiksAppIcons.choices.associate { choice ->
+                val name = if (choice.icon == blue && choice.theme == PiksAppIconTheme.AUTO) "" else "_${choice.icon.id}"
+                val look = if (choice.theme == PiksAppIconTheme.AUTO) "" else "_${choice.theme.label.lowercase()}"
+                ".${choice.launcherAlias}" to
+                    listOf((choice == PiksAppIcons.defaultChoice).toString(), "@mipmap/ic_launcher$name$look")
+            },
             entries,
         )
-        assertEquals(PiksAppIcons.all.size, Regex("android.intent.category.LAUNCHER").findAll(manifest).count())
+        assertEquals(PiksAppIcons.choices.size, Regex("android.intent.category.LAUNCHER").findAll(manifest).count())
     }
+
+    @Test
+    fun `launcher icons have the same colors as the dialog`() {
+        val colors = Regex("<color name=\"app_icon_(\\w+)\">#(\\w{6})</color>")
+            .findAll(File("src/main/res/values/app_icon_colors.xml").readText())
+            .associate { it.groupValues[1] to (0xFF000000 or it.groupValues[2].toLong(16)) }
+        assertEquals(
+            PiksAppIcons.all.flatMap { listOf("${it.id}_light" to it.lightGround, "${it.id}_dark" to it.darkGround) }.toMap(),
+            colors,
+        )
+    }
+
+    private fun attribute(tag: String, name: String) =
+        Regex("android:$name=\"([^\"]*)\"").find(tag)?.groupValues?.get(1)
 }

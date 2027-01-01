@@ -734,8 +734,113 @@ public struct LibraryScreen: View {
 
 // MARK: - People Sub-View
 
+/// Cover, name and actions on a person's page. When the name is long, the buttons go below it side by side; only very
+/// large text stacks them. Their labels never wrap.
+private struct PersonSummary: View {
+    @Environment(\.piksColors) private var c
+    let person: PersonCluster
+    let itemCount: Int
+    @Binding var fixMode: Bool
+    let onPickCover: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                cover
+                nameAndCount
+                Spacer(minLength: 0)
+                HStack(spacing: 6) { buttons }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                coverAndWrappingName
+                HStack(spacing: 6) { buttons }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                coverAndWrappingName
+                VStack(alignment: .leading, spacing: 6) { buttons }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var cover: some View {
+        if let img = UIImage(contentsOfFile: person.cropPath) {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 58, height: 58)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(c.accent.opacity(0.65), lineWidth: 2))
+        }
+    }
+
+    private var nameAndCount: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(person.name.isEmpty ? "Unnamed Person" : person.name)
+                .font(.piks(16, weight: .bold))
+                .foregroundStyle(c.ink)
+            Text("\(itemCount) \(itemCount == 1 ? "item" : "items")")
+                .font(.piks(12.5))
+                .foregroundStyle(c.muted)
+        }
+    }
+
+    private var coverAndWrappingName: some View {
+        HStack(spacing: 12) {
+            cover
+            // An ideal width of 0 lets the name wrap instead of counting as too wide
+            nameAndCount
+                .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        Button {
+            PiksHaptics.tap()
+            fixMode.toggle()
+        } label: {
+            // Keeps the width of the longer label, so "Done" doesn't move anything
+            ZStack {
+                Text("Fix Face").hidden()
+                Text(fixMode ? "Done" : "Fix Face")
+            }
+            .font(.piks(11.5, weight: .semibold))
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(fixMode ? .white : c.ink)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(fixMode ? c.accent : c.surfaceSubtle)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(fixMode ? c.accent : c.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+
+        Button {
+            PiksHaptics.tap()
+            onPickCover()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "person.crop.rectangle").font(.piks(12, weight: .semibold))
+                Text("Cover").font(.piks(11.5, weight: .semibold))
+            }
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(c.accentInk)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(c.accentSoft)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct LibraryPeopleSubView: View {
     @Environment(\.piksColors) private var c
+    @Environment(\.dynamicTypeSize) private var textSize
     @Bindable var vm: PiksViewModel
     let knownMedia: [MediaItem]
     let onBack: () -> Void
@@ -801,9 +906,35 @@ private struct LibraryPeopleSubView: View {
         }
     }
 
+    /// Number of photos under a face. `short` leaves the word to VoiceOver.
+    private func photoCount(_ count: Int, noun: String, short: Bool) -> some View {
+        let full = "\(count) \(noun)\(count == 1 ? "" : "s")"
+        return Text(short ? "\(count)" : full)
+            .font(.piks(.caption2))
+            .foregroundStyle(c.subtle)
+            .lineLimit(1)
+            .accessibilityLabel(full)
+    }
+
+    @ViewBuilder
+    private func acceptLabel(narrow: Bool) -> some View {
+        // Large text doesn't fit under a small face
+        if narrow && textSize > .xLarge {
+            Image(systemName: "checkmark")
+                .accessibilityLabel("Accept")
+        } else {
+            Text("Accept")
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+    }
+
     var body: some View {
         let fc = vm.container.faceClustering
         let peopleCols = vm.settings.peopleGridColumns
+        // Five columns only have room for one short line each
+        let narrow = peopleCols >= 5
+        let peopleNameFont: Font = narrow ? .piks(11, weight: .semibold) : .piks(.caption, weight: .semibold)
         // Always reflect live cluster updates (rename / custom cover / deleted photos) even while viewing
         // a person. Someone whose last photo was deleted is gone from the list, which closes their page.
         let activePerson: PersonCluster? = selectedPerson.flatMap { sel in
@@ -811,6 +942,7 @@ private struct LibraryPeopleSubView: View {
         }
         let peopleColIcon: String = {
             switch peopleCols {
+            case 5: return "square.grid.4x3.fill"
             case 4: return "square.grid.3x3.fill"
             case 3: return "square.grid.3x2.fill"
             default: return "square.grid.2x2.fill"
@@ -835,6 +967,7 @@ private struct LibraryPeopleSubView: View {
                         Text(activePerson != nil ? "People" : "Library").font(.piks(14, weight: .medium))
                     }
                     .foregroundStyle(c.accent)
+                    .fixedSize()
                 }
                 .buttonStyle(.plain)
 
@@ -894,7 +1027,7 @@ private struct LibraryPeopleSubView: View {
                     HStack(spacing: 6) {
                         Button {
                             PiksHaptics.tick()
-                            let order = [3, 4, 2]
+                            let order = [3, 4, 5, 2]
                             let idx = order.firstIndex(of: peopleCols) ?? 0
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
                                 vm.settings.setPeopleGridColumns(order[(idx + 1) % order.count])
@@ -929,58 +1062,12 @@ private struct LibraryPeopleSubView: View {
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            // Person cover portrait header with quick "Change Photo" & "Rename" actions
-                            HStack(spacing: 12) {
-                                if let img = UIImage(contentsOfFile: person.cropPath) {
-                                    Image(uiImage: img)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 58, height: 58)
-                                        .clipShape(Circle())
-                                        .overlay(Circle().stroke(c.accent.opacity(0.65), lineWidth: 2))
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(person.name.isEmpty ? "Unnamed Person" : person.name)
-                                        .font(.piks(16, weight: .bold))
-                                        .foregroundStyle(c.ink)
-                                    Text("\(personPhotos.count) \(personPhotos.count == 1 ? "item" : "items")")
-                                        .font(.piks(12.5))
-                                        .foregroundStyle(c.muted)
-                                }
-                                Spacer()
-                                HStack(spacing: 6) {
-                                    Button {
-                                        PiksHaptics.tap()
-                                        fixMode.toggle()
-                                    } label: {
-                                        Text(fixMode ? "Done" : "Fix Face")
-                                            .font(.piks(11.5, weight: .semibold))
-                                            .foregroundStyle(fixMode ? .white : c.ink)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                            .background(fixMode ? c.accent : c.surfaceSubtle)
-                                            .clipShape(Capsule())
-                                            .overlay(Capsule().stroke(fixMode ? c.accent : c.border, lineWidth: 1))
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    Button {
-                                        PiksHaptics.tap()
-                                        coverPickerPerson = person
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "person.crop.rectangle").font(.piks(12, weight: .semibold))
-                                            Text("Cover").font(.piks(11.5, weight: .semibold))
-                                        }
-                                        .foregroundStyle(c.accentInk)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(c.accentSoft)
-                                        .clipShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
+                            PersonSummary(
+                                person: person,
+                                itemCount: personPhotos.count,
+                                fixMode: $fixMode,
+                                onPickCover: { coverPickerPerson = person }
+                            )
                             .padding(12)
                             .background(c.surface)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -1185,7 +1272,7 @@ private struct LibraryPeopleSubView: View {
                             } else {
                                 let namedPeople = fc.people.filter { !$0.name.isEmpty }
                                 let unnamedPeople = fc.people.filter { $0.name.isEmpty }
-                                let cols = Array(repeating: GridItem(.flexible(), spacing: peopleCols >= 4 ? 10 : 14), count: peopleCols)
+                                let cols = Array(repeating: GridItem(.flexible(), spacing: narrow ? 8 : (peopleCols == 4 ? 10 : 14)), count: peopleCols)
                                 let rowSpacing: CGFloat = peopleCols >= 4 ? 12 : 16
 
                                 if !namedPeople.isEmpty {
@@ -1204,12 +1291,10 @@ private struct LibraryPeopleSubView: View {
                                                 VStack(spacing: 6) {
                                                     gridCover(person, stroke: c.accent.opacity(0.55))
                                                     Text(person.name)
-                                                        .font(.piks(.caption, weight: .semibold))
+                                                        .font(peopleNameFont)
                                                         .foregroundStyle(c.ink)
                                                         .lineLimit(1)
-                                                    Text("\(person.photoCount) \(person.photoCount == 1 ? "photo" : "photos")")
-                                                        .font(.piks(.caption2))
-                                                        .foregroundStyle(c.subtle)
+                                                    photoCount(person.photoCount, noun: "photo", short: narrow)
                                                 }
                                                 .piksBubbleReveal(
                                                     itemKey: "people_named_\(person.id)",
@@ -1251,22 +1336,22 @@ private struct LibraryPeopleSubView: View {
                                                     VStack(spacing: 5) {
                                                         gridCover(person, stroke: suggestion != nil ? c.accent.opacity(0.65) : c.borderStrong)
                                                         if let suggestion {
-                                                            Text("Probably \(suggestion.name)?")
-                                                                .font(.piks(11.5, weight: .bold))
+                                                            Text(narrow ? "\(suggestion.name)?" : "Probably \(suggestion.name)?")
+                                                                .font(.piks(narrow ? 11 : 11.5, weight: .bold))
                                                                 .foregroundStyle(c.accent)
                                                                 .lineLimit(1)
-                                                            Text("\(suggestion.similarityPct)% · \(person.photoCount) \(person.photoCount == 1 ? "item" : "items")")
+                                                            Text(narrow
+                                                                ? "\(suggestion.similarityPct)%"
+                                                                : "\(suggestion.similarityPct)% · \(person.photoCount) \(person.photoCount == 1 ? "item" : "items")")
                                                                 .font(.piks(.caption2))
                                                                 .foregroundStyle(c.muted)
                                                                 .lineLimit(1)
                                                         } else {
                                                             Text("Add name")
-                                                                .font(.piks(.caption, weight: .medium))
+                                                                .font(narrow ? .piks(11, weight: .medium) : .piks(.caption, weight: .medium))
                                                                 .foregroundStyle(c.muted)
                                                                 .lineLimit(1)
-                                                            Text("\(person.photoCount) \(person.photoCount == 1 ? "item" : "items")")
-                                                                .font(.piks(.caption2))
-                                                                .foregroundStyle(c.subtle)
+                                                            photoCount(person.photoCount, noun: "item", short: narrow)
                                                         }
                                                     }
                                                 }
@@ -1284,10 +1369,10 @@ private struct LibraryPeopleSubView: View {
                                                             vm.showToast("Confirmed as \(merged.name)")
                                                         }
                                                     } label: {
-                                                        Text("Accept")
+                                                        acceptLabel(narrow: narrow)
                                                             .font(.piks(11, weight: .bold))
                                                             .foregroundStyle(c.accentInk)
-                                                            .padding(.horizontal, 10)
+                                                            .padding(.horizontal, narrow ? 6 : 10)
                                                             .padding(.vertical, 3)
                                                             .background(c.accentSoft)
                                                             .clipShape(Capsule())

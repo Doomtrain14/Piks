@@ -213,7 +213,7 @@ class SettingsStore(private val context: Context) {
 
     /** Columns on Library -> People. Stays on this device (the server profile has no field for it). */
     val peopleGridColumnsFlow: Flow<Int> = context.piksDataStore.data.map { prefs ->
-        (prefs[KEY_PEOPLE_GRID_COLUMNS] ?: DEFAULT_PEOPLE_GRID_COLUMNS).coerceIn(2, 4)
+        clampPeopleGridColumns(prefs[KEY_PEOPLE_GRID_COLUMNS] ?: DEFAULT_PEOPLE_GRID_COLUMNS)
     }
 
     val roundedGridCornersFlow: Flow<Boolean> = context.piksDataStore.data.map { prefs ->
@@ -364,7 +364,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setPeopleGridColumns(columns: Int) {
-        context.piksDataStore.edit { it[KEY_PEOPLE_GRID_COLUMNS] = columns.coerceIn(2, 4) }
+        context.piksDataStore.edit { it[KEY_PEOPLE_GRID_COLUMNS] = clampPeopleGridColumns(columns) }
     }
 
     suspend fun setRoundedGridCorners(rounded: Boolean) {
@@ -564,6 +564,13 @@ class SettingsStore(private val context: Context) {
         private val KEY_MAX_SEARCH_INDEX_MB = intPreferencesKey("max_search_index_size_mb")
 
         const val DEFAULT_PEOPLE_GRID_COLUMNS = 3
+        private val PEOPLE_GRID_COLUMNS = 2..5
+
+        fun clampPeopleGridColumns(columns: Int): Int = columns.coerceIn(PEOPLE_GRID_COLUMNS)
+
+        /** The size after [columns] for the People grid button, which starts over at the largest faces. */
+        fun nextPeopleGridColumns(columns: Int): Int =
+            if (columns < PEOPLE_GRID_COLUMNS.last) clampPeopleGridColumns(columns + 1) else PEOPLE_GRID_COLUMNS.first
         const val DEFAULT_MAX_CACHE_MB = 2048
         const val DEFAULT_MAX_THUMB_CACHE_MB = 500
         const val DEFAULT_MAX_SEARCH_INDEX_MB = 50

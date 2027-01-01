@@ -157,6 +157,7 @@ import com.piks.android.crypto.Piks1Format
 import com.piks.android.crypto.PiksCryptoEngine
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AlbumSummary
+import com.piks.android.data.PiksPermanentDeletion
 import com.piks.android.data.api.EncryptedMediaMetadata
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.db.MediaUploadMetaEntity
@@ -166,7 +167,7 @@ import com.piks.android.media.PiksImageRequest
 import com.piks.android.media.PiksMediaCache
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.piksTopBarPadding
-import com.piks.android.ui.components.PiksConfirmDialog
+import com.piks.android.ui.components.PiksDeleteForeverDialog
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksTagEditorSection
 import com.piks.android.ui.components.PiksTextField
@@ -639,13 +640,7 @@ fun LightboxScreen(
                             icon = Icons.Outlined.DeleteForever,
                             label = "Delete",
                             tint = Color(0xFFFB7185),
-                            onClick = {
-                                if (currentItem.isEncrypted && !vaultUnlocked) {
-                                    onDelete(currentItem, true)
-                                } else {
-                                    showPermanentDeleteConfirm = true
-                                }
-                            },
+                            onClick = { showPermanentDeleteConfirm = true },
                         )
                     } else {
                         if (isOwnItem) {
@@ -975,11 +970,10 @@ fun LightboxScreen(
     }
 
     if (showPermanentDeleteConfirm) {
-        PiksConfirmDialog(
-            title = "Delete permanently?",
-            description = "This permanently removes the file from storage and cannot be undone.",
+        PiksDeleteForeverDialog(
+            title = "Delete forever?",
+            message = PiksPermanentDeletion.message(1),
             confirmLabel = "Delete forever",
-            danger = true,
             onConfirm = {
                 showPermanentDeleteConfirm = false
                 onDelete(currentItem, true)

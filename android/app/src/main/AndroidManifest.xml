@@ -31,7 +31,6 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Piks">
 
@@ -81,7 +80,8 @@
         </activity>
 
         <!--
-          Launcher entries, one per app icon color. Exactly one is on at a time (see AppIconSwitcher).
+          Launcher entries, one per app icon: every color as Auto (no suffix), Light and Dark. Exactly one is on at a
+          time (see AppIconSwitcher).
           The default one is called MainActivity because home screens have pointed to that name since the first release:
           renaming it, or turning another entry on here, would remove people's home screen icons on update.
         -->
@@ -90,7 +90,28 @@
             android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
-            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconBlueLight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_blue_light"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconBlueDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_blue_dark"
             android:targetActivity=".PiksActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -109,10 +130,54 @@
             </intent-filter>
         </activity-alias>
         <activity-alias
+            android:name=".AppIconBlushLight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_blush_light"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconBlushDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_blush_dark"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
             android:name=".AppIconCoral"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_coral"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconCoralLight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_coral_light"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconCoralDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_coral_dark"
             android:targetActivity=".PiksActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -131,10 +196,54 @@
             </intent-filter>
         </activity-alias>
         <activity-alias
+            android:name=".AppIconCrimsonLight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_crimson_light"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconCrimsonDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_crimson_dark"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
             android:name=".AppIconViolet"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_violet"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconVioletLight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_violet_light"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconVioletDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_violet_dark"
             android:targetActivity=".PiksActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -153,10 +262,54 @@
             </intent-filter>
         </activity-alias>
         <activity-alias
+            android:name=".AppIconGreenLight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_green_light"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconGreenDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_green_dark"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
             android:name=".AppIconAmber"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_amber"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconAmberLight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_amber_light"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconAmberDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_amber_dark"
             android:targetActivity=".PiksActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -174,6 +327,38 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <activity-alias
+            android:name=".AppIconInkLight"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ink_light"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".AppIconInkDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ink_dark"
+            android:targetActivity=".PiksActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!--
+          Never shown anywhere. AppIconSwitcher flips it when the phone's dark mode changes, which makes launchers reload
+          this app's icon without touching the launcher entries. On means they last loaded it in dark mode.
+        -->
+        <activity-alias
+            android:name=".AppIconLoadedInDarkMode"
+            android:enabled="false"
+            android:exported="false"
+            android:targetActivity=".PiksActivity" />
 
         <!-- WorkManager SystemForegroundService declared with dataSync type for Android 14+ -->
         <service

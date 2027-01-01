@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the Auto launcher icons are made of while the phone is in dark mode. -->
+<resources>
+    <color name="app_icon_blue_auto">@color/app_icon_blue_dark</color>
+    <color name="app_icon_blush_auto">@color/app_icon_blush_dark</color>
+    <color name="app_icon_coral_auto">@color/app_icon_coral_dark</color>
+    <color name="app_icon_crimson_auto">@color/app_icon_crimson_dark</color>
+    <color name="app_icon_violet_auto">@color/app_icon_violet_dark</color>
+    <color name="app_icon_green_auto">@color/app_icon_green_dark</color>
+    <color name="app_icon_amber_auto">@color/app_icon_amber_dark</color>
+    <color name="app_icon_ink_auto">@color/app_icon_ink_dark</color>
+    <item name="ic_launcher_foreground_auto" type="drawable">@drawable/ic_launcher_foreground_dark</item>
+</resources>

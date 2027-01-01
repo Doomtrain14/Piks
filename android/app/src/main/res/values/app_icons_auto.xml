@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  What the Auto launcher icons are made of; values-night has the other half. The icons themselves can't be aliases like
+  these: Android looks up the icon in the manifest once, at install, and would keep the light one.
+-->
+<resources>
+    <color name="app_icon_blue_auto">@color/app_icon_blue_light</color>
+    <color name="app_icon_blush_auto">@color/app_icon_blush_light</color>
+    <color name="app_icon_coral_auto">@color/app_icon_coral_light</color>
+    <color name="app_icon_crimson_auto">@color/app_icon_crimson_light</color>
+    <color name="app_icon_violet_auto">@color/app_icon_violet_light</color>
+    <color name="app_icon_green_auto">@color/app_icon_green_light</color>
+    <color name="app_icon_amber_auto">@color/app_icon_amber_light</color>
+    <color name="app_icon_ink_auto">@color/app_icon_ink_light</color>
+    <item name="ic_launcher_foreground_auto" type="drawable">@drawable/ic_launcher_foreground</item>
+</resources>

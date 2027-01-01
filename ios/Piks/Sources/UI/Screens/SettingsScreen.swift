@@ -396,7 +396,7 @@ public struct SettingsScreen: View {
 
             cardDivider
 
-            PiksAppIconPicker(
+            PiksAppIconRow(
                 tier: vm.user?.subscriptionTier ?? PiksCloudPlans.freeTier,
                 isAdmin: vm.user?.isAdmin == true,
                 isCloudServer: PiksCoreInfo.isCloudServerURL(vm.serverUrl),

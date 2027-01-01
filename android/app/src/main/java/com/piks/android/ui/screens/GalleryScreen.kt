@@ -166,6 +166,7 @@ import kotlin.math.roundToInt
 import java.util.Locale
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AlbumSummary
+import com.piks.android.data.PiksPermanentDeletion
 import com.piks.android.data.api.EmptyTrashJobStatus
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.MemoryYearGroup
@@ -182,6 +183,7 @@ import com.piks.android.ui.components.LocalBottomBarClearance
 import com.piks.android.ui.components.LocalTopBarClearance
 import com.piks.android.ui.components.NavSection
 import com.piks.android.ui.components.PiksConfirmDialog
+import com.piks.android.ui.components.PiksDeleteForeverDialog
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksTagEditorSection
@@ -2237,18 +2239,13 @@ fun GalleryScreen(
     }
 
     if (showEmptyTrashConfirm) {
-        val shownCount = if (trashTotalCount > 0) trashTotalCount else totalCount
-        val summary = if (shownCount > 0) {
-            "$shownCount ${if (shownCount == 1) "item" else "items"}" +
-                if (trashSizeBytes > 0L) " (${FormatUtils.formatBytes(trashSizeBytes)})" else ""
-        } else {
-            "all trashed photos and videos"
-        }
-        PiksConfirmDialog(
+        PiksDeleteForeverDialog(
             title = "Empty Trash?",
-            description = "Permanently remove $summary from storage? This cannot be undone.",
+            message = PiksPermanentDeletion.message(
+                itemCount = if (trashTotalCount > 0) trashTotalCount else totalCount,
+                size = trashSizeBytes.takeIf { it > 0L }?.let { FormatUtils.formatBytes(it) },
+            ),
             confirmLabel = "Empty Trash",
-            danger = true,
             onConfirm = {
                 showEmptyTrashConfirm = false
                 onEmptyTrash()
@@ -2258,11 +2255,10 @@ fun GalleryScreen(
     }
 
     if (showBulkPermanentConfirm) {
-        PiksConfirmDialog(
-            title = "Permanently delete ${selectedIds.size} items?",
-            description = "These files will be permanently erased from storage and cannot be recovered.",
+        PiksDeleteForeverDialog(
+            title = "Delete forever?",
+            message = PiksPermanentDeletion.message(selectedIds.size),
             confirmLabel = "Delete forever",
-            danger = true,
             onConfirm = {
                 showBulkPermanentConfirm = false
                 onBulkAction("delete_permanent")

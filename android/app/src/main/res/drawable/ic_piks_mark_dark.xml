@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ic_piks_mark.xml in ink, for the app icon's dark look. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <path
+        android:pathData="@string/piks_mark_line"
+        android:strokeWidth="7.6"
+        android:strokeColor="#1E2030"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#1E2030"
+        android:pathData="@string/piks_mark_tip"
+        android:strokeWidth="2.7"
+        android:strokeColor="#1E2030"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#1E2030"
+        android:pathData="@string/piks_mark_sun" />
+</vector>

@@ -104,6 +104,8 @@ public struct PasswordPromptRequest: Identifiable {
     public let title: String
     public let description: String
     public let confirmLabel: String
+    /// Also asks for the word "delete", before anything leaves Trash for good.
+    public var needsTypedDelete = false
     public let onVerify: (String) async throws -> Void
 }
 
@@ -2810,8 +2812,9 @@ public final class PiksViewModel {
         passwordPromptError = nil
         passwordPrompt = PasswordPromptRequest(
             title: "Delete forever?",
-            description: "Permanently delete \(ids.count) item\(ids.count == 1 ? "" : "s")? This cannot be undone.",
-            confirmLabel: "Delete Forever"
+            description: PiksPermanentDeletion.message(itemCount: ids.count),
+            confirmLabel: "Delete Forever",
+            needsTypedDelete: true
         ) { [weak self] password in
             guard let self else { return }
             if ids.count == 1 {
@@ -2840,12 +2843,17 @@ public final class PiksViewModel {
         }
     }
 
-    public func requestEmptyTrash() {
+    /// The count and size are only for the confirmation; the server empties the whole Trash.
+    public func requestEmptyTrash(itemCount: Int, sizeBytes: Int64) {
         passwordPromptError = nil
         passwordPrompt = PasswordPromptRequest(
             title: "Empty Trash?",
-            description: "Permanently purge all items in Trash. Enter your account password to confirm.",
-            confirmLabel: "Empty Trash"
+            description: PiksPermanentDeletion.message(
+                itemCount: itemCount,
+                size: sizeBytes > 0 ? FormatUtils.formatBytes(sizeBytes) : nil
+            ),
+            confirmLabel: "Empty Trash",
+            needsTypedDelete: true
         ) { [weak self] password in
             guard let self else { return }
             let job = try await self.container.api.startEmptyTrash(

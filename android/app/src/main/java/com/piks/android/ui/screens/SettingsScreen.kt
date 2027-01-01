@@ -99,6 +99,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -150,7 +151,8 @@ import com.piks.android.media.SmartSearchUiState
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.LocalBottomBarClearance
 import com.piks.android.ui.components.LocalTopBarClearance
-import com.piks.android.ui.components.PiksAppIconPicker
+import com.piks.android.ui.components.PiksAppIconDialog
+import com.piks.android.ui.components.PiksAppIconRow
 import com.piks.android.ui.components.PiksBrandFooter
 import com.piks.android.ui.components.PiksCloudPlansSheet
 import com.piks.android.ui.components.PiksConfirmDialog
@@ -604,24 +606,29 @@ fun SettingsScreen(
             HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
 
             var appIcon by remember { mutableStateOf(AppIconSwitcher.current(context)) }
-            val appIcons = PiksAppIcons.listed(appIcon, SettingsStore.isCloudServerUrl(serverUrl), user.isAdmin)
-            if (appIcons.isNotEmpty()) {
-                PiksAppIconPicker(
-                    icons = appIcons,
+            var showAppIconDialog by rememberSaveable { mutableStateOf(false) }
+            PiksAppIconRow(choice = appIcon, onClick = { showAppIconDialog = true })
+            if (showAppIconDialog) {
+                PiksAppIconDialog(
                     current = appIcon,
-                    isLocked = { PiksAppIcons.isLocked(it, appIcon, user.subscriptionTier, user.isAdmin) },
-                    onSelect = { icon ->
-                        if (icon != appIcon && !AppIconSwitcher.select(context, icon)) {
+                    colors = PiksAppIcons.listed(appIcon.icon, SettingsStore.isCloudServerUrl(serverUrl), user.isAdmin),
+                    isLocked = { PiksAppIcons.isLocked(it, appIcon.icon, user.subscriptionTier, user.isAdmin) },
+                    onLockedClick = {
+                        showAppIconDialog = false
+                        showCloudPlansSheet = true
+                    },
+                    onApply = { choice ->
+                        showAppIconDialog = false
+                        if (!AppIconSwitcher.select(context, choice)) {
                             onShowToast("Couldn't change the app icon. Try again.")
                         }
                         appIcon = AppIconSwitcher.current(context)
                     },
-                    onLockedClick = { showCloudPlansSheet = true },
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    onDismiss = { showAppIconDialog = false },
                 )
-
-                HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
             }
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
 
             // Interface style switch: Material 3 (default) vs Liquid Glass (Sanka style + translucent header)
             val glassIconRotation by androidx.compose.animation.core.animateFloatAsState(

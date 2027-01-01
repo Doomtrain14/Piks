@@ -1,4 +1,5 @@
 import SwiftUI
+import PiksCore
 
 // MARK: - Artwork
 
@@ -57,6 +58,8 @@ private struct PiksMarkPart: Shape {
 private struct PiksMarkView: View {
     @Environment(\.piksColors) private var c
     let size: CGFloat
+    /// nil is the logo's crimson.
+    var color: Color? = nil
     var from: CGFloat = 0
     var to: CGFloat = 1
     var tipScale: CGFloat = 1
@@ -65,7 +68,7 @@ private struct PiksMarkView: View {
     var body: some View {
         let unit = size / PiksMark.side
         // Crimson like the doomlabs site, which also uses the lighter one in dark mode
-        let color = Color(hex: c.isDark ? 0xFF4A68 : 0xC41E38)
+        let color = self.color ?? Color(hex: c.isDark ? 0xFF4A68 : 0xC41E38)
         ZStack {
             PiksMarkPart(artwork: PiksMark.line)
                 .trim(from: 1 - to, to: 1 - from)
@@ -104,6 +107,23 @@ public struct PiksLogo: View {
         } else {
             PiksMarkView(size: size)
         }
+    }
+}
+
+/// An app icon as the Home Screen shows it, for the app icon settings.
+struct PiksAppIconPreview: View {
+    let icon: PiksAppIcon
+    let dark: Bool
+    let size: CGFloat
+
+    var body: some View {
+        PiksMarkView(size: size * 0.8, color: Color(hex: dark ? 0x1E2030 : 0xFFFFFF))
+            // Where generate_app_icon.py puts the mark
+            .offset(x: size * 0.124, y: size * 0.1125)
+            .frame(width: size, height: size, alignment: .topLeading)
+            .background(Color(hex: dark ? icon.darkGround : icon.lightGround))
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 

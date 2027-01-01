@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ic_launcher_foreground.xml with the ink mark. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_piks_mark_dark"
+    android:insetLeft="24.94%"
+    android:insetTop="24.17%"
+    android:insetRight="21.73%"
+    android:insetBottom="22.5%" />

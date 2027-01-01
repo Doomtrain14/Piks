@@ -270,7 +270,7 @@ public final class SettingsStore: @unchecked Sendable {
         let savedAlbumCols = defaults.object(forKey: Keys.albumGridColumns) as? Int ?? 3
         self.albumGridColumns = min(4, max(1, savedAlbumCols))
         let savedPeopleCols = defaults.object(forKey: Keys.peopleGridColumns) as? Int ?? 3
-        self.peopleGridColumns = min(4, max(2, savedPeopleCols))
+        self.peopleGridColumns = min(5, max(2, savedPeopleCols))
         self.roundedGridCorners = defaults.object(forKey: Keys.roundedGridCorners) as? Bool ?? true
         self.gridAspect = GridAspect.fromKey(defaults.string(forKey: Keys.gridAspect))
         self.gridSpacing = GridSpacing.fromKey(defaults.string(forKey: Keys.gridSpacing))
@@ -339,7 +339,7 @@ public final class SettingsStore: @unchecked Sendable {
 
     /// Columns on Library -> People. Stays on this device (the server profile has no field for it).
     public func setPeopleGridColumns(_ columns: Int) {
-        let clamped = min(4, max(2, columns))
+        let clamped = min(5, max(2, columns))
         peopleGridColumns = clamped
         defaults.set(clamped, forKey: Keys.peopleGridColumns)
     }
