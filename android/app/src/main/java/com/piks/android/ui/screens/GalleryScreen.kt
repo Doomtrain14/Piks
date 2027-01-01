@@ -280,6 +280,8 @@ fun GalleryScreen(
     onOpenAlbumPicker: (List<String>) -> Unit,
     onRemoveFromAlbum: (List<String>) -> Unit,
     onEmptyTrash: () -> Unit,
+    /** Asked before the "delete" dialog opens; null means everything in Trash. */
+    canStartDeletingForever: (Set<String>?) -> Boolean = { true },
     emptyTrashJob: EmptyTrashJobStatus? = null,
     trashTotalCount: Int = 0,
     trashSizeBytes: Long = 0L,
@@ -1073,7 +1075,7 @@ fun GalleryScreen(
                                         },
                                         danger = true,
                                         enabled = !isEmptying,
-                                        onClick = { showEmptyTrashConfirm = true },
+                                        onClick = { showEmptyTrashConfirm = canStartDeletingForever(null) },
                                     )
                                 }
                             }
@@ -1706,7 +1708,7 @@ fun GalleryScreen(
                                     .background(c.danger)
                                     .clickable {
                                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        showBulkPermanentConfirm = true
+                                        showBulkPermanentConfirm = canStartDeletingForever(selectedIds)
                                     },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center,

@@ -1442,6 +1442,12 @@ public struct LoginParamsResponse: Codable, Equatable, Sendable {
     public let authKdfSaltB64: String?
     public let kdfParams: VaultKdfParams
 
+    public init(authKeyVersion: Int = 0, authKdfSaltB64: String? = nil, kdfParams: VaultKdfParams = VaultKdfParams()) {
+        self.authKeyVersion = authKeyVersion
+        self.authKdfSaltB64 = authKdfSaltB64
+        self.kdfParams = kdfParams
+    }
+
     enum CodingKeys: String, CodingKey { case authKeyVersion, authKdfSaltB64, kdfParams }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

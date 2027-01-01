@@ -200,6 +200,8 @@ fun LightboxScreen(
     onAddToAlbum: (MediaItem) -> Unit,
     onDownload: (MediaItem) -> Unit,
     onDelete: (MediaItem, Boolean) -> Unit,
+    /** Asked before the "delete" dialog opens. */
+    canStartDeletingForever: (MediaItem) -> Boolean = { true },
     onRestore: (MediaItem) -> Unit,
     onUpdateTags: (MediaItem, List<String>) -> Unit,
     recentTags: List<String> = emptyList(),
@@ -640,7 +642,7 @@ fun LightboxScreen(
                             icon = Icons.Outlined.DeleteForever,
                             label = "Delete",
                             tint = Color(0xFFFB7185),
-                            onClick = { showPermanentDeleteConfirm = true },
+                            onClick = { showPermanentDeleteConfirm = canStartDeletingForever(currentItem) },
                         )
                     } else {
                         if (isOwnItem) {

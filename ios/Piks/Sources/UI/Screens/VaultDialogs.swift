@@ -345,9 +345,14 @@ public struct PasswordConfirmSheet: View {
 
     @State private var password = ""
     @State private var typedWord = ""
+    /// Trash can hold encrypted items that aren't loaded here; then the server is the one asking.
+    @State private var serverAsksForPassword = false
+
+    private var needsPassword: Bool { request.needsPassword || serverAsksForPassword }
 
     private var isReady: Bool {
-        !password.isEmpty && (!request.needsTypedDelete || PiksPermanentDeletion.isConfirmed(typedWord))
+        (!needsPassword || !password.isEmpty)
+            && (!request.needsTypedDelete || PiksPermanentDeletion.isConfirmed(typedWord))
     }
 
     public var body: some View {
@@ -364,7 +369,14 @@ public struct PasswordConfirmSheet: View {
                     if request.needsTypedDelete {
                         TypedDeleteConfirmation(text: $typedWord)
                     }
-                    PiksPasswordField("Account password", text: $password)
+                    if needsPassword {
+                        if request.needsTypedDelete {
+                            Text("Encrypted items are included, so your account password is needed too.")
+                                .font(.piks(13))
+                                .foregroundStyle(c.muted)
+                        }
+                        PiksPasswordField("Account password", text: $password)
+                    }
 
                     if let err = vm.passwordPromptError {
                         Text(err).font(.piks(12.5, weight: .semibold)).foregroundStyle(c.danger)
@@ -378,15 +390,8 @@ public struct PasswordConfirmSheet: View {
                         disabled: !isReady
                     ) {
                         Task {
-                            vm.passwordPromptSubmitting = true
-                            vm.passwordPromptError = nil
-                            do {
-                                try await request.onVerify(password)
-                                vm.passwordPrompt = nil
-                            } catch {
-                                vm.passwordPromptError = error.localizedDescription
-                            }
-                            vm.passwordPromptSubmitting = false
+                            let asked = await vm.submitPasswordPrompt(request, typedPassword: needsPassword ? password : nil)
+                            if asked { serverAsksForPassword = true }
                         }
                     }
                 }
@@ -401,6 +406,7 @@ public struct PasswordConfirmSheet: View {
                 }
             }
         }
+        .onDisappear { request.onDismiss() }
     }
 }
 
@@ -413,7 +419,7 @@ private struct TypedDeleteConfirmation: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("To confirm, type or paste this word and enter your account password:")
+            Text("To confirm, type or paste this word:")
                 .font(.piks(13))
                 .foregroundStyle(c.muted)
             HStack(spacing: 8) {

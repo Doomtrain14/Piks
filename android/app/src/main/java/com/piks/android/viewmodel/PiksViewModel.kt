@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import com.piks.android.AppContainer
 import com.piks.android.crypto.PiksCryptoEngine
 import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.PiksAccountPassword
+import com.piks.android.data.PiksEncryptedDeletion
 import com.piks.android.data.api.AdminOverview
 import com.piks.android.data.api.AdminUserSummary
 import com.piks.android.data.api.AlbumActivityNotification
@@ -74,6 +76,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -161,7 +164,9 @@ data class PasswordPromptRequest(
     val title: String,
     val description: String,
     val confirmLabel: String,
-    val onVerify: suspend (password: String) -> Unit,
+    val onDismiss: () -> Unit = {},
+    /** Gets the value the server knows as the password, which isn't always what was typed. */
+    val onVerify: suspend (accountSecret: String) -> Unit,
 )
 
 enum class PhotosSourceTab {
@@ -2971,27 +2976,57 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    private fun encryptedDeletionCheck(hasEncryptedItems: Boolean): PiksEncryptedDeletion =
+        PiksEncryptedDeletion.check(
+            hasEncryptedItems = hasEncryptedItems,
+            vaultUnlocked = container.vaultManager.isUnlocked(),
+            hasPassword = _state.value.user?.hasPassword ?: true,
+        )
+
+    /**
+     * Checked before people type "delete". False when encrypted items are involved and only an open Vault can prove it's
+     * them: the unlock screen is showing then. Null stands for everything in Trash.
+     */
+    fun canStartDeletingForever(ids: Set<String>?): Boolean {
+        val hasEncryptedItems = _state.value.items.any { it.isEncrypted && (ids == null || it.id in ids) }
+        if (encryptedDeletionCheck(hasEncryptedItems) != PiksEncryptedDeletion.UNLOCK_VAULT) return true
+        askToUnlockVaultForDeletion()
+        return false
+    }
+
+    private fun askToUnlockVaultForDeletion() {
+        showToast("Unlock your Vault to delete encrypted items")
+        openVaultUnlock()
+    }
+
+    /** For encrypted items while the Vault is locked. Accounts without a password unlock the Vault instead. */
+    private fun authorizeEncryptedDeletion(prompt: PasswordPromptRequest) {
+        if (encryptedDeletionCheck(hasEncryptedItems = true) == PiksEncryptedDeletion.UNLOCK_VAULT) {
+            prompt.onDismiss()
+            askToUnlockVaultForDeletion()
+            return
+        }
+        _state.update { it.copy(passwordPrompt = prompt, passwordPromptError = null) }
+    }
+
     fun deleteItem(item: MediaItem, permanent: Boolean) {
         val unlocked = container.vaultManager.isUnlocked()
         if (item.isEncrypted && !unlocked) {
-            _state.update {
-                it.copy(
-                    passwordPrompt = PasswordPromptRequest(
-                        title = if (permanent) "Permanently delete encrypted item?" else "Move encrypted item to Trash?",
-                        description = if (permanent) {
-                            "This permanently erases the encrypted file from storage and cannot be undone. Enter your account password to authorize."
-                        } else {
-                            "This item is protected by zero-knowledge encryption. Enter your account password to move it to Trash."
-                        },
-                        confirmLabel = if (permanent) "Delete forever" else "Move to Trash",
-                        onVerify = { pw ->
-                            container.api.deleteMedia(item.id, permanent, pw)
-                            onItemRemoved(item.id, permanent)
-                        },
-                    ),
-                    passwordPromptError = null,
-                )
-            }
+            authorizeEncryptedDeletion(
+                PasswordPromptRequest(
+                    title = if (permanent) "Permanently delete encrypted item?" else "Move encrypted item to Trash?",
+                    description = if (permanent) {
+                        "This permanently erases the encrypted file from storage and cannot be undone. Enter your account password to authorize."
+                    } else {
+                        "This item is protected by zero-knowledge encryption. Enter your account password to move it to Trash."
+                    },
+                    confirmLabel = if (permanent) "Delete forever" else "Move to Trash",
+                    onVerify = { secret ->
+                        container.api.deleteMedia(item.id, permanent, secret)
+                        onItemRemoved(item.id, permanent)
+                    },
+                ),
+            )
             return
         }
 
@@ -3303,44 +3338,49 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             else -> "Updated ${ids.size} items"
         }
 
-        if (isDelete && encCount > 0 && !unlocked) {
+        fun authorizeWithPassword() {
             val prevItems = _state.value.items
             val prevTotal = _state.value.totalCount
-            _state.update {
-                it.copy(
-                    passwordPrompt = PasswordPromptRequest(
-                        title = if (action == "delete_permanent") "Permanently delete ${ids.size} items?" else "Move ${ids.size} items to Trash?",
-                        description = "$encCount encrypted item(s) included. Enter your account password to authorize.",
-                        confirmLabel = if (action == "delete_permanent") "Delete forever" else "Move to Trash",
-                        onVerify = { pw ->
-                            container.api.bulkMediaAction(ids, action, pw)
-                            if (action == "trash") onMediaTrashed(ids) else onMediaPurged(ids)
-                            if (isDelete) {
-                                withContext(Dispatchers.IO) {
-                                    runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(ids) }
-                                }
-                            }
-                            animateAndApplyRemoval(idSet) {
-                                _state.update(::applyOptimistic)
-                            }
-                            if (action == "trash") {
-                                showUndoToast(
-                                    message = toastLabel(),
-                                    durationMs = 5000L,
-                                    onUndo = { undoTrash(ids, prevItems, prevTotal) },
-                                )
-                            } else {
-                                showToast(toastLabel())
-                            }
-                            viewModelScope.launch {
-                                loadAlbums()
-                                refreshUserProfile()
-                            }
-                        },
-                    ),
-                    passwordPromptError = null,
-                )
-            }
+            authorizeEncryptedDeletion(
+                PasswordPromptRequest(
+                    title = (if (ids.size == 1) "1 item" else "${ids.size} items").let {
+                        if (action == "delete_permanent") "Permanently delete $it?" else "Move $it to Trash?"
+                    },
+                    description = if (encCount > 0) {
+                        "$encCount encrypted item(s) included. Enter your account password to authorize."
+                    } else {
+                        "Encrypted items are included. Enter your account password to authorize."
+                    },
+                    confirmLabel = if (action == "delete_permanent") "Delete forever" else "Move to Trash",
+                    onVerify = { secret ->
+                        container.api.bulkMediaAction(ids, action, secret)
+                        if (action == "trash") onMediaTrashed(ids) else onMediaPurged(ids)
+                        withContext(Dispatchers.IO) {
+                            runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(ids) }
+                        }
+                        animateAndApplyRemoval(idSet) {
+                            _state.update(::applyOptimistic)
+                        }
+                        if (action == "trash") {
+                            showUndoToast(
+                                message = toastLabel(),
+                                durationMs = 5000L,
+                                onUndo = { undoTrash(ids, prevItems, prevTotal) },
+                            )
+                        } else {
+                            showToast(toastLabel())
+                        }
+                        viewModelScope.launch {
+                            loadAlbums()
+                            refreshUserProfile()
+                        }
+                    },
+                ),
+            )
+        }
+
+        if (isDelete && encCount > 0 && !unlocked) {
+            authorizeWithPassword()
             return
         }
 
@@ -3390,7 +3430,13 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     "trash" -> onMediaRestored(ids)
                     "restore" -> onMediaTrashed(ids)
                 }
-                showToast(e.message ?: "Action failed")
+                if (isDelete && e is ApiException && e.code == "PASSWORD_REQUIRED") {
+                    // Encrypted items that aren't in the loaded list, such as search results
+                    _state.update { it.copy(activeToast = null) }
+                    authorizeWithPassword()
+                } else {
+                    showToast(e.message ?: "Action failed")
+                }
             }
         }
     }
@@ -3530,31 +3576,28 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         } else {
             "all trashed items"
         }
-        _state.update {
-            it.copy(
-                passwordPrompt = PasswordPromptRequest(
-                    title = "Empty Trash?",
-                    description = "Trash contains encrypted items. Enter your account password to permanently erase $summary.",
-                    confirmLabel = "Empty Trash",
-                    onVerify = { pw ->
-                        try {
-                            val job = container.api.startEmptyTrash(password = pw)
-                            handleStartedEmptyTrashJob(job)
-                        } catch (e: ApiException) {
-                            if (e.status == 404) {
-                                val res = container.api.emptyTrash(pw)
-                                onTrashEmptied()
-                                showToast("Deleted ${res.deleted} items permanently")
-                                refreshLibrary()
-                            } else {
-                                throw e
-                            }
+        authorizeEncryptedDeletion(
+            PasswordPromptRequest(
+                title = "Empty Trash?",
+                description = "Trash contains encrypted items. Enter your account password to permanently erase $summary.",
+                confirmLabel = "Empty Trash",
+                onVerify = { secret ->
+                    try {
+                        val job = container.api.startEmptyTrash(password = secret)
+                        handleStartedEmptyTrashJob(job)
+                    } catch (e: ApiException) {
+                        if (e.status == 404) {
+                            val res = container.api.emptyTrash(secret)
+                            onTrashEmptied()
+                            showToast("Deleted ${res.deleted} items permanently")
+                            refreshLibrary()
+                        } else {
+                            throw e
                         }
-                    },
-                ),
-                passwordPromptError = null,
-            )
-        }
+                    }
+                },
+            ),
+        )
     }
 
     fun bulkDownloadItems(ids: List<String>) {
@@ -3626,7 +3669,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(passwordPromptSubmitting = true, passwordPromptError = null) }
             try {
-                prompt.onVerify(password)
+                prompt.onVerify(accountSecretFor(password))
                 _state.update {
                     it.copy(
                         passwordPrompt = null,
@@ -3645,7 +3688,13 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    private suspend fun accountSecretFor(typedPassword: String): String {
+        val user = _state.value.user ?: throw IllegalStateException("Sign in again to continue.")
+        return PiksAccountPassword.secret(typedPassword, user) { container.api.getLoginParams(user.username) }
+    }
+
     fun dismissPasswordPrompt() {
+        _state.value.passwordPrompt?.onDismiss?.invoke()
         _state.update { it.copy(passwordPrompt = null, passwordPromptError = null, passwordPromptSubmitting = false) }
     }
 
@@ -4745,21 +4794,41 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     suspend fun trashMediaIdsFromLibrary(ids: List<String>): Boolean {
         if (ids.isEmpty()) return false
+        fun onTrashed() {
+            val idSet = ids.toSet()
+            onMediaTrashed(ids)
+            _state.update { it.copy(items = it.items.filterNot { m -> m.id in idSet }) }
+            showToast("Moved ${ids.size} ${if (ids.size == 1) "item" else "items"} to Trash")
+            refreshUserProfile()
+        }
         return try {
             container.api.bulkMediaAction(
                 ids = ids,
                 action = "trash",
                 vaultUnlocked = container.vaultManager.isUnlocked(),
             )
-            val idSet = ids.toSet()
-            onMediaTrashed(ids)
-            _state.update { it.copy(items = it.items.filterNot { m -> m.id in idSet }) }
-            showToast("Moved ${ids.size} ${if (ids.size == 1) "item" else "items"} to Trash")
-            refreshUserProfile()
+            onTrashed()
             true
         } catch (e: Exception) {
-            showToast(e.message ?: "Failed to move items to Trash")
-            false
+            if (e !is ApiException || e.code != "PASSWORD_REQUIRED") {
+                showToast(e.message ?: "Failed to move items to Trash")
+                return false
+            }
+            val authorized = CompletableDeferred<Boolean>()
+            authorizeEncryptedDeletion(
+                PasswordPromptRequest(
+                    title = if (ids.size == 1) "Move encrypted item to Trash?" else "Move ${ids.size} items to Trash?",
+                    description = "Encrypted items are included. Enter your account password to move them to Trash.",
+                    confirmLabel = "Move to Trash",
+                    onDismiss = { authorized.complete(false) },
+                    onVerify = { secret ->
+                        container.api.bulkMediaAction(ids, "trash", secret)
+                        onTrashed()
+                        authorized.complete(true)
+                    },
+                ),
+            )
+            authorized.await()
         }
     }
 

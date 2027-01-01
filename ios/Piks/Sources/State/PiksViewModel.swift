@@ -106,7 +106,11 @@ public struct PasswordPromptRequest: Identifiable {
     public let confirmLabel: String
     /// Also asks for the word "delete", before anything leaves Trash for good.
     public var needsTypedDelete = false
-    public let onVerify: (String) async throws -> Void
+    /// Only for encrypted items while the Vault is locked. See `PiksEncryptedDeletion`.
+    public var needsPassword = true
+    public var onDismiss: () -> Void = {}
+    /// Gets the value the server knows as the password, which isn't always what was typed; nil when it wasn't asked for.
+    public let onVerify: (String?) async throws -> Void
 }
 
 public enum PhotosSourceTab: String, Equatable, Hashable, Sendable {
@@ -2329,9 +2333,42 @@ public final class PiksViewModel {
                 user = fresh
             }
             return true
+        } catch let err as ApiException where err.code == "PASSWORD_REQUIRED" {
+            return await trashEncryptedFromLibrary(ids)
         } catch {
             showToast(error.localizedDescription)
             return false
+        }
+    }
+
+    /// Asks for the password, then finishes `trashMediaIdsFromLibrary`. False when the sheet is closed instead.
+    private func trashEncryptedFromLibrary(_ ids: [String]) async -> Bool {
+        guard encryptedDeletionCheck(hasEncryptedItems: true) != .unlockVault else {
+            askToUnlockVaultForDeletion()
+            return false
+        }
+        passwordPromptError = nil
+        return await withCheckedContinuation { continuation in
+            var finished = false
+            let finish: (Bool) -> Void = { trashed in
+                guard !finished else { return }
+                finished = true
+                continuation.resume(returning: trashed)
+            }
+            passwordPrompt = PasswordPromptRequest(
+                title: ids.count == 1 ? "Move encrypted item to Trash?" : "Move \(ids.count) items to Trash?",
+                description: "Encrypted items are included. Enter your account password to move them to Trash.",
+                confirmLabel: "Move to Trash",
+                onDismiss: { finish(false) }
+            ) { [weak self] secret in
+                guard let self else { return }
+                _ = try await self.container.api.bulkMediaAction(ids: ids, action: "trash", password: secret)
+                self.mediaWasTrashed(ids)
+                self.removeItemsFromLocalState(ids: ids)
+                self.showToast("Moved \(ids.count) \(ids.count == 1 ? "item" : "items") to Trash")
+                await self.refreshUserProfile()
+                finish(true)
+            }
         }
     }
 
@@ -2674,6 +2711,50 @@ public final class PiksViewModel {
         showToast("Updated tags for \(ids.count) item\(ids.count == 1 ? "" : "s")")
     }
 
+    private func encryptedDeletionCheck(hasEncryptedItems: Bool) -> PiksEncryptedDeletion {
+        PiksEncryptedDeletion.check(
+            hasEncryptedItems: hasEncryptedItems,
+            vaultUnlocked: vault.isUnlocked(),
+            hasPassword: user?.hasPassword ?? true
+        )
+    }
+
+    private func askToUnlockVaultForDeletion() {
+        showToast("Unlock your Vault to delete encrypted items")
+        showVaultUnlock = true
+    }
+
+    /// The value sign-in would send for this typed password.
+    public func accountSecret(typedPassword: String) async throws -> String {
+        guard let user else { throw PiksAccountPassword.UnknownFormatError() }
+        let api = container.api
+        return try await PiksAccountPassword.secret(password: typedPassword, user: user) {
+            try await api.getLoginParams(username: user.username)
+        }
+    }
+
+    /// Runs the open confirmation. True when the server wants the password after all, because encrypted items are
+    /// involved that aren't loaded here.
+    public func submitPasswordPrompt(_ request: PasswordPromptRequest, typedPassword: String?) async -> Bool {
+        guard !passwordPromptSubmitting else { return false }
+        passwordPromptSubmitting = true
+        passwordPromptError = nil
+        defer { passwordPromptSubmitting = false }
+        do {
+            var secret: String?
+            if let typedPassword { secret = try await accountSecret(typedPassword: typedPassword) }
+            try await request.onVerify(secret)
+            passwordPrompt = nil
+        } catch let err as ApiException where err.code == "PASSWORD_REQUIRED" {
+            if user?.hasPassword ?? true { return true }
+            passwordPrompt = nil
+            askToUnlockVaultForDeletion()
+        } catch {
+            passwordPromptError = error.localizedDescription
+        }
+        return false
+    }
+
     public func moveToTrash(ids: [String]) async {
         guard !ids.isEmpty else { return }
         let idSet = Set(ids)
@@ -2682,36 +2763,16 @@ public final class PiksViewModel {
         for item in knownItems where idSet.contains(item.id) && item.isEncrypted {
             encryptedIds.insert(item.id)
         }
-        let encryptedCount = encryptedIds.count
         let unlocked = vault.isUnlocked()
 
-        if encryptedCount > 0 && !unlocked {
-            passwordPromptError = nil
-            let title = ids.count == 1 ? "Move encrypted item to Trash?" : "Move \(ids.count) items to Trash?"
-            let description = ids.count == 1
-                ? "This item is protected by zero-knowledge encryption. Enter your account password to move it to Trash."
-                : "\(encryptedCount) encrypted item\(encryptedCount == 1 ? "" : "s") included. Enter your account password to move to Trash."
-            passwordPrompt = PasswordPromptRequest(
-                title: title,
-                description: description,
-                confirmLabel: "Move to Trash"
-            ) { [weak self] password in
-                guard let self else { return }
-                if ids.count == 1 {
-                    _ = try await self.container.api.deleteMedia(
-                        id: ids[0],
-                        permanent: false,
-                        password: password
-                    )
-                } else {
-                    _ = try await self.container.api.bulkMediaAction(
-                        ids: ids,
-                        action: "trash",
-                        password: password
-                    )
-                }
-                await self.applyMovedToTrash(ids: ids)
-            }
+        switch encryptedDeletionCheck(hasEncryptedItems: !encryptedIds.isEmpty) {
+        case .allowed:
+            break
+        case .askPassword:
+            askPasswordForTrash(ids: ids, encryptedCount: encryptedIds.count)
+            return
+        case .unlockVault:
+            askToUnlockVaultForDeletion()
             return
         }
 
@@ -2730,8 +2791,40 @@ public final class PiksViewModel {
                 )
             }
             await applyMovedToTrash(ids: ids)
+        } catch let err as ApiException where err.code == "PASSWORD_REQUIRED" {
+            // Encrypted items that aren't in the loaded list
+            if encryptedDeletionCheck(hasEncryptedItems: true) == .unlockVault {
+                askToUnlockVaultForDeletion()
+            } else {
+                askPasswordForTrash(ids: ids, encryptedCount: 0)
+            }
         } catch {
             showToast("Delete failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func askPasswordForTrash(ids: [String], encryptedCount: Int) {
+        passwordPromptError = nil
+        let description: String
+        if ids.count == 1 {
+            description = "This item is protected by zero-knowledge encryption. Enter your account password to move it to Trash."
+        } else if encryptedCount > 0 {
+            description = "\(encryptedCount) encrypted item\(encryptedCount == 1 ? "" : "s") included. Enter your account password to move to Trash."
+        } else {
+            description = "Encrypted items are included. Enter your account password to move to Trash."
+        }
+        passwordPrompt = PasswordPromptRequest(
+            title: ids.count == 1 ? "Move encrypted item to Trash?" : "Move \(ids.count) items to Trash?",
+            description: description,
+            confirmLabel: "Move to Trash"
+        ) { [weak self] secret in
+            guard let self else { return }
+            if ids.count == 1 {
+                _ = try await self.container.api.deleteMedia(id: ids[0], permanent: false, password: secret)
+            } else {
+                _ = try await self.container.api.bulkMediaAction(ids: ids, action: "trash", password: secret)
+            }
+            await self.applyMovedToTrash(ids: ids)
         }
     }
 
@@ -2809,26 +2902,34 @@ public final class PiksViewModel {
 
     public func requestPermanentDelete(ids: [String]) {
         guard !ids.isEmpty else { return }
+        let idSet = Set(ids)
+        let hasEncryptedItems = (items + (customLightboxItems ?? [])).contains { $0.isEncrypted && idSet.contains($0.id) }
+        let check = encryptedDeletionCheck(hasEncryptedItems: hasEncryptedItems)
+        guard check != .unlockVault else {
+            askToUnlockVaultForDeletion()
+            return
+        }
         passwordPromptError = nil
         passwordPrompt = PasswordPromptRequest(
             title: "Delete forever?",
             description: PiksPermanentDeletion.message(itemCount: ids.count),
             confirmLabel: "Delete Forever",
-            needsTypedDelete: true
-        ) { [weak self] password in
+            needsTypedDelete: true,
+            needsPassword: check == .askPassword
+        ) { [weak self] secret in
             guard let self else { return }
             if ids.count == 1 {
                 _ = try await self.container.api.deleteMedia(
                     id: ids[0],
                     permanent: true,
-                    password: password,
+                    password: secret,
                     vaultUnlocked: self.vault.isUnlocked()
                 )
             } else {
                 _ = try await self.container.api.bulkMediaAction(
                     ids: ids,
                     action: "delete_permanent",
-                    password: password,
+                    password: secret,
                     vaultUnlocked: self.vault.isUnlocked()
                 )
             }
@@ -2845,6 +2946,11 @@ public final class PiksViewModel {
 
     /// The count and size are only for the confirmation; the server empties the whole Trash.
     public func requestEmptyTrash(itemCount: Int, sizeBytes: Int64) {
+        let check = encryptedDeletionCheck(hasEncryptedItems: section == .trash && items.contains(where: \.isEncrypted))
+        guard check != .unlockVault else {
+            askToUnlockVaultForDeletion()
+            return
+        }
         passwordPromptError = nil
         passwordPrompt = PasswordPromptRequest(
             title: "Empty Trash?",
@@ -2853,11 +2959,12 @@ public final class PiksViewModel {
                 size: sizeBytes > 0 ? FormatUtils.formatBytes(sizeBytes) : nil
             ),
             confirmLabel: "Empty Trash",
-            needsTypedDelete: true
-        ) { [weak self] password in
+            needsTypedDelete: true,
+            needsPassword: check == .askPassword
+        ) { [weak self] secret in
             guard let self else { return }
             let job = try await self.container.api.startEmptyTrash(
-                password: password,
+                password: secret,
                 vaultUnlocked: self.vault.isUnlocked()
             )
             self.emptyTrashJob = job
