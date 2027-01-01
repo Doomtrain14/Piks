@@ -104,6 +104,11 @@ struct DeleteAccountScreen: View {
     @ViewBuilder
     private func blockedNotice(_ reason: PiksAccountDeletion.Blocked) -> some View {
         switch reason {
+        case .adminAccount:
+            notice(
+                title: "Administrator accounts cannot be deleted",
+                text: "Deleting an administrator account from Delete Account is not permitted."
+            ) { EmptyView() }
         case .lastAdmin:
             notice(
                 title: "You're the only administrator",
@@ -183,8 +188,6 @@ struct DeleteAccountScreen: View {
                 .disabled(!editable || state.signingIn)
             }
             identityCheck
-            TypedDeleteConfirmation(text: $typedWord, word: info.confirmationText)
-                .disabled(!editable)
         }
 
         if let message = state.message {

@@ -30,7 +30,7 @@ object PiksAccountDeletion {
 
     enum class IdentityCheck { GOOGLE, PASSWORD }
 
-    enum class Blocked { LAST_ADMIN, NO_IDENTITY_CHECK }
+    enum class Blocked { ADMIN_ACCOUNT, LAST_ADMIN, NO_IDENTITY_CHECK }
 
     /** Keeps the server's order, without what this phone can't do. There is no Apple sign-in on Android. */
     fun identityChecks(serverMethods: List<String>, googleAvailable: Boolean): List<IdentityCheck> =
@@ -43,6 +43,7 @@ object PiksAccountDeletion {
         }.distinct()
 
     fun blocked(info: AccountDeletionInfo, checks: List<IdentityCheck>): Blocked? = when {
+        info.blockedReason == "ADMIN_ACCOUNT" -> Blocked.ADMIN_ACCOUNT
         info.blockedReason == "LAST_ADMIN" -> Blocked.LAST_ADMIN
         checks.isEmpty() -> Blocked.NO_IDENTITY_CHECK
         else -> null
@@ -110,6 +111,7 @@ object PiksAccountDeletion {
 
     private fun refusal(error: ApiException): Failure = when {
         error.status == 401 -> Failure.SignedOut
+        error.code == "ADMIN_ACCOUNT" -> Failure.NotPossible(Blocked.ADMIN_ACCOUNT)
         error.code == "LAST_ADMIN" -> Failure.NotPossible(Blocked.LAST_ADMIN)
         error.code == "REAUTH_UNAVAILABLE" -> Failure.NotPossible(Blocked.NO_IDENTITY_CHECK)
         error.code == "CONFIRMATION_REQUIRED" ->

@@ -126,6 +126,7 @@ import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.api.ApiException
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.RealtimeServerEvent
+import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.media.PiksAlbumCoverRequest
 import com.piks.android.media.PiksImageRequest
 import com.piks.android.ui.components.FormatUtils
@@ -255,6 +256,7 @@ fun AlbumChatSheet(
     onPostComment: suspend (albumId: String, body: String, parentId: String?, mediaId: String?) -> AlbumComment,
     onDeleteComment: suspend (albumId: String, commentId: String) -> Unit,
     onToggleReaction: suspend (albumId: String, commentId: String, emoji: String) -> AlbumComment,
+    onDecryptComment: suspend (albumId: String, comment: AlbumComment) -> AlbumComment = { _, c -> c },
     realtimeEvents: SharedFlow<RealtimeServerEvent>? = null,
     sseConnected: Boolean = false,
     onMarkRead: (albumId: String) -> Unit,
@@ -296,6 +298,7 @@ fun AlbumChatSheet(
     var replyingTo by remember { mutableStateOf<AlbumComment?>(null) }
     var attachedMedia by remember(album.id, initialMedia?.id) { mutableStateOf(initialMedia) }
     var actionTarget by remember { mutableStateOf<ChatActionTarget?>(null) }
+    var commentPendingDelete by remember { mutableStateOf<AlbumComment?>(null) }
     var lastActionId by remember { mutableStateOf<String?>(null) }
     var receipts by remember(album.id) {
         mutableStateOf(
@@ -410,7 +413,8 @@ fun AlbumChatSheet(
             if (evt.albumId != album.id) return@collect
             when (evt.type) {
                 "comment_created" -> {
-                    val created = evt.comment ?: return@collect
+                    val raw = evt.comment ?: return@collect
+                    val created = runCatching { onDecryptComment(album.id, raw) }.getOrDefault(raw)
                     typingPeers = typingPeers - created.userId
                     if (comments.none { it.id == created.id }) {
                         animatedCommentIds = animatedCommentIds + created.id
@@ -432,7 +436,8 @@ fun AlbumChatSheet(
                     if (receipt.userId != currentUserId) receipts = receipts + (receipt.userId to receipt)
                 }
                 "comment_updated" -> {
-                    val updated = evt.comment ?: return@collect
+                    val raw = evt.comment ?: return@collect
+                    val updated = runCatching { onDecryptComment(album.id, raw) }.getOrDefault(raw)
                     comments = comments.map { if (it.id == updated.id) updated else it }
                 }
                 "comment_deleted" -> {
@@ -930,11 +935,30 @@ fun AlbumChatSheet(
                                                     }
                                                 }
 
-                                                Text(
-                                                    text = comment.body,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = primaryText,
-                                                )
+                                                if (comment.isEncrypted && comment.body.isBlank()) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.Lock,
+                                                            contentDescription = null,
+                                                            tint = secondaryText,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                        Text(
+                                                            text = "Encrypted message — unlock Vault to read",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = secondaryText,
+                                                        )
+                                                    }
+                                                } else {
+                                                    Text(
+                                                        text = comment.body,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = primaryText,
+                                                    )
+                                                }
                                             }
 
                                             // Reaction pills
@@ -1261,11 +1285,7 @@ fun AlbumChatSheet(
                     onDelete = if (target.canDelete) {
                         {
                             actionTarget = null
-                            scope.launch {
-                                runCatching { onDeleteComment(album.id, target.comment.id) }
-                                    .onSuccess { comments = comments.filterNot { it.id == target.comment.id } }
-                                    .onFailure { errorMessage = it.message ?: "Delete failed" }
-                            }
+                            commentPendingDelete = target.comment
                         }
                     } else {
                         null
@@ -1274,6 +1294,24 @@ fun AlbumChatSheet(
                 )
             }
         }
+    }
+
+    commentPendingDelete?.let { target ->
+        PiksConfirmDialog(
+            title = "Delete message?",
+            description = "This message will be permanently removed for everyone in this album.",
+            confirmLabel = "Delete",
+            danger = true,
+            onConfirm = {
+                commentPendingDelete = null
+                scope.launch {
+                    runCatching { onDeleteComment(album.id, target.id) }
+                        .onSuccess { comments = comments.filterNot { it.id == target.id } }
+                        .onFailure { errorMessage = it.message ?: "Delete failed" }
+                }
+            },
+            onDismiss = { commentPendingDelete = null },
+        )
     }
 }
 

@@ -389,6 +389,7 @@ public struct AlbumChatSheet: View {
     /// Bubbles stay hidden while the page slides in, then grow in newest-first like the photo grid.
     @State private var slideFinished = false
     @State private var entrancePhase: ChatEntrancePhase = .waiting
+    @State private var commentPendingDelete: AlbumComment? = nil
 
     public init(vm: PiksViewModel, album: AlbumSummary, initialMedia: MediaItem? = nil) {
         self.vm = vm
@@ -537,6 +538,25 @@ public struct AlbumChatSheet: View {
         }
         .onChange(of: loading) { _, _ in startEntranceIfReady() }
         .onChange(of: comments.isEmpty) { _, _ in startEntranceIfReady() }
+        .onChange(of: vm.vault.status) { _, _ in
+            Task { await loadComments(initial: false) }
+        }
+        .alert(
+            "Delete message?",
+            isPresented: Binding(
+                get: { commentPendingDelete != nil },
+                set: { if !$0 { commentPendingDelete = nil } }
+            ),
+            presenting: commentPendingDelete
+        ) { target in
+            Button("Cancel", role: .cancel) { commentPendingDelete = nil }
+            Button("Delete", role: .destructive) {
+                commentPendingDelete = nil
+                Task { await deleteComment(target) }
+            }
+        } message: { _ in
+            Text("This message will be permanently removed for everyone in this album.")
+        }
         .overlay(alignment: .leading) {
             // Swipe from the left edge to go back, like a pushed navigation page
             Color.clear
@@ -696,24 +716,60 @@ public struct AlbumChatSheet: View {
         }
     }
 
+    private func decryptComment(_ raw: AlbumComment, with ask: Data?) -> AlbumComment {
+        guard raw.isEncrypted || raw.replyToIsEncrypted, let ask else { return raw }
+        let decBody: String
+        if raw.isEncrypted, let ct = raw.encryptedBodyB64, !ct.isEmpty, let iv = raw.bodyIvB64, !iv.isEmpty {
+            decBody = (try? PiksCryptoEngine.decryptAlbumChatMessage(
+                albumShareKey: ask,
+                albumId: album.id,
+                encryptedBodyB64: ct,
+                bodyIvB64: iv
+            )) ?? ""
+        } else {
+            decBody = raw.body
+        }
+        let decReply: String?
+        if raw.replyToIsEncrypted, let ct = raw.replyToEncryptedBodyB64, !ct.isEmpty, let iv = raw.replyToBodyIvB64, !iv.isEmpty {
+            decReply = try? PiksCryptoEngine.decryptAlbumChatMessage(
+                albumShareKey: ask,
+                albumId: album.id,
+                encryptedBodyB64: ct,
+                bodyIvB64: iv
+            )
+        } else {
+            decReply = raw.replyToBody
+        }
+        return raw.withDecrypted(body: decBody, replyToBody: decReply)
+    }
+
     private func handleChatEvent(_ evt: RealtimeServerEvent) {
         switch evt.type {
         case "comment_created":
-            guard let created = evt.comment else { return }
-            typingPeers.removeValue(forKey: created.userId)
-            if !comments.contains(where: { $0.id == created.id }) {
-                animatedCommentIds.insert(created.id)
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
-                    comments.append(created)
-                }
-                if scenePhase == .active && created.userId != vm.user?.id {
-                    Task { await vm.markAlbumCommentsRead(albumId: album.id) }
+            guard let raw = evt.comment else { return }
+            Task {
+                let ask = await vm.vault.resolveAlbumShareKey(album: album)
+                let created = decryptComment(raw, with: ask)
+                typingPeers.removeValue(forKey: created.userId)
+                if !comments.contains(where: { $0.id == created.id }) {
+                    animatedCommentIds.insert(created.id)
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
+                        comments.append(created)
+                    }
+                    if scenePhase == .active && created.userId != vm.user?.id {
+                        await vm.markAlbumCommentsRead(albumId: album.id)
+                    }
                 }
             }
         case "comment_updated":
-            if let updated = evt.comment, let idx = comments.firstIndex(where: { $0.id == updated.id }) {
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) {
-                    comments[idx] = updated
+            guard let raw = evt.comment else { return }
+            Task {
+                let ask = await vm.vault.resolveAlbumShareKey(album: album)
+                let updated = decryptComment(raw, with: ask)
+                if let idx = comments.firstIndex(where: { $0.id == updated.id }) {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) {
+                        comments[idx] = updated
+                    }
                 }
             }
         case "comment_deleted":
@@ -895,7 +951,7 @@ public struct AlbumChatSheet: View {
             deleteAction = {
                 PiksHaptics.tap()
                 dismissActions()
-                Task { await deleteComment(comment) }
+                commentPendingDelete = comment
             }
         }
         return ChatActionsOverlay(
@@ -1043,10 +1099,20 @@ public struct AlbumChatSheet: View {
                         .buttonStyle(.plain)
                     }
 
-                    Text(comment.body)
-                        .font(.piks(14.5))
-                        .foregroundStyle(primaryText)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if comment.isEncrypted && comment.body.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "lock.fill")
+                                .font(.piks(11.5, weight: .semibold))
+                            Text("Encrypted message — unlock Vault to read")
+                                .font(.piks(13))
+                        }
+                        .foregroundStyle(secondaryText)
+                    } else {
+                        Text(comment.body)
+                            .font(.piks(14.5))
+                            .foregroundStyle(primaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(.top, 9)
                 .padding(.bottom, 10)
@@ -1262,7 +1328,13 @@ public struct AlbumChatSheet: View {
         defer { if initial { loading = false } }
         do {
             let res = try await vm.container.api.listAlbumComments(albumId: album.id)
-            vm.chatCache[album.id] = res
+            let ask = await vm.vault.resolveAlbumShareKey(album: album)
+            let decryptedList = res.comments.map { decryptComment($0, with: ask) }
+            vm.chatCache[album.id] = AlbumCommentsResponse(
+                comments: decryptedList,
+                unreadCount: res.unreadCount,
+                receipts: res.receipts
+            )
             let myId = vm.user?.id
             receipts = Dictionary(
                 res.receipts.filter { $0.userId != myId }.map { ($0.userId, $0) },
@@ -1270,23 +1342,23 @@ public struct AlbumChatSheet: View {
             )
             let existingIds = Set(comments.map(\.id))
             if initialLoadDone {
-                let newlyArrived = res.comments.filter { !existingIds.contains($0.id) }
+                let newlyArrived = decryptedList.filter { !existingIds.contains($0.id) }
                 if !newlyArrived.isEmpty {
                     for cItem in newlyArrived {
                         animatedCommentIds.insert(cItem.id)
                     }
                     withAnimation(.spring(response: 0.36, dampingFraction: 0.76)) {
-                        comments = res.comments
+                        comments = decryptedList
                     }
                     // Keep notifications marked read while actively viewing this chat
                     if scenePhase == .active {
                         await vm.markAlbumCommentsRead(albumId: album.id)
                     }
                 } else {
-                    comments = res.comments
+                    comments = decryptedList
                 }
             } else {
-                comments = res.comments
+                comments = decryptedList
                 initialLoadDone = true
             }
             serverUnsupported = false
@@ -1307,12 +1379,33 @@ public struct AlbumChatSheet: View {
         errorMessage = nil
         defer { sending = false }
         do {
-            let created = try await vm.container.api.postAlbumComment(
-                albumId: album.id,
-                body: text,
-                parentId: replyingTo?.id,
-                mediaId: attachedMedia?.id
-            )
+            let ask = await vm.vault.resolveAlbumShareKey(album: album)
+            let rawCreated: AlbumComment
+            if let ask {
+                let (ct, iv) = try PiksCryptoEngine.encryptAlbumChatMessage(
+                    albumShareKey: ask,
+                    albumId: album.id,
+                    plaintext: text
+                )
+                rawCreated = try await vm.container.api.postAlbumComment(
+                    albumId: album.id,
+                    body: "",
+                    parentId: replyingTo?.id,
+                    mediaId: attachedMedia?.id,
+                    isEncrypted: true,
+                    encryptedBodyB64: ct,
+                    bodyIvB64: iv,
+                    askVersion: album.askVersion > 0 ? album.askVersion : 1
+                )
+            } else {
+                rawCreated = try await vm.container.api.postAlbumComment(
+                    albumId: album.id,
+                    body: text,
+                    parentId: replyingTo?.id,
+                    mediaId: attachedMedia?.id
+                )
+            }
+            let created = decryptComment(rawCreated, with: ask)
             animatedCommentIds.insert(created.id)
             withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
                 // The live stream may already have delivered this message before the POST returned
@@ -1354,11 +1447,13 @@ public struct AlbumChatSheet: View {
                     emoji: previous
                 )
             }
-            let updated = try await vm.container.api.toggleCommentReaction(
+            let rawUpdated = try await vm.container.api.toggleCommentReaction(
                 albumId: album.id,
                 commentId: comment.id,
                 emoji: emoji
             )
+            let ask = await vm.vault.resolveAlbumShareKey(album: album)
+            let updated = decryptComment(rawUpdated, with: ask)
             if let idx = comments.firstIndex(where: { $0.id == updated.id }) {
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) {
                     comments[idx] = updated

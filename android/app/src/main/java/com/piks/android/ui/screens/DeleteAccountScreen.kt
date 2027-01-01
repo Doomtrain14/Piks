@@ -205,6 +205,10 @@ private fun LoadError(message: String, onRetry: () -> Unit) {
 @Composable
 private fun BlockedMessage(reason: Blocked, info: AccountDeletionInfo?) {
     when (reason) {
+        Blocked.ADMIN_ACCOUNT -> Notice(
+            title = "Administrator accounts cannot be deleted",
+            text = "Deleting an administrator account from Delete Account is not permitted.",
+        )
         Blocked.LAST_ADMIN -> Notice(
             title = "You're the only administrator",
             text = "This server needs at least one administrator, so your account can't be deleted yet. " +
@@ -317,7 +321,7 @@ private fun DeletionForm(
                     enabled = editable,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Next,
+                        imeAction = ImeAction.Done,
                     ),
                 )
                 IdentityCheck.GOOGLE -> GoogleCheck(
@@ -328,12 +332,6 @@ private fun DeletionForm(
                 )
                 null -> Unit
             }
-            PiksTypedConfirmation(
-                word = info.confirmationText,
-                input = typedWord,
-                onInputChange = { typedWord = it },
-                enabled = editable,
-            )
         }
     }
 

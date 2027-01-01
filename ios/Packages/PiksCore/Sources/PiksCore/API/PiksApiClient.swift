@@ -1279,9 +1279,21 @@ public final class PiksApiClient: @unchecked Sendable {
         albumId: String,
         body: String,
         parentId: String? = nil,
-        mediaId: String? = nil
+        mediaId: String? = nil,
+        isEncrypted: Bool = false,
+        encryptedBodyB64: String? = nil,
+        bodyIvB64: String? = nil,
+        askVersion: Int? = nil
     ) async throws -> AlbumComment {
-        var payload: [String: Any] = ["body": body]
+        var payload: [String: Any] = [:]
+        if isEncrypted, let ct = encryptedBodyB64, !ct.isEmpty, let iv = bodyIvB64, !iv.isEmpty {
+            payload["isEncrypted"] = true
+            payload["encryptedBodyB64"] = ct
+            payload["bodyIvB64"] = iv
+            if let v = askVersion, v > 0 { payload["askVersion"] = v }
+        } else {
+            payload["body"] = body
+        }
         if let parentId, !parentId.isEmpty { payload["parentId"] = parentId }
         if let mediaId, !mediaId.isEmpty { payload["mediaId"] = mediaId }
         let resp: AlbumCommentResponse = try await requestJSONDict(

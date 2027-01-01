@@ -21,11 +21,10 @@ public struct AccountDeletionState: Equatable, Sendable {
 
     public var busy: Bool { deleting || checkingOutcome }
 
-    public func canSubmit(password: String, typedWord: String) -> Bool {
-        guard let word = info?.confirmationText, let check else { return false }
+    public func canSubmit(password: String, typedWord: String = "") -> Bool {
+        guard info != nil, let check else { return false }
         let identified = check == .password ? !password.isEmpty : confirmedSignIn == check
         return !loading && !busy && !outcomeUnknown && blocked == nil && identified
-            && PiksAccountDeletion.isConfirmed(typedWord, word: word)
     }
 }
 
@@ -159,7 +158,7 @@ public final class AccountDeletionFlow {
         change { $0.signingIn = false }
     }
 
-    public func submit(password: String, typedWord: String) async {
+    public func submit(password: String, typedWord: String = "") async {
         guard let current = state, let info = current.info, let check = current.check, let host,
               current.canSubmit(password: password, typedWord: typedWord) else { return }
         // Set before anything is awaited, so a second tap finds the page busy

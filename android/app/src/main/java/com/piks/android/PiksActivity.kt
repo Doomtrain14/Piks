@@ -730,6 +730,7 @@ private fun PiksRootApp(
                         onPostComment = viewModel::postAlbumComment,
                         onDeleteComment = viewModel::deleteAlbumComment,
                         onToggleReaction = viewModel::toggleCommentReaction,
+                        onDecryptComment = viewModel::decryptAlbumComment,
                         realtimeEvents = viewModel.realtimeEvents,
                         sseConnected = state.sseConnected,
                         onMarkRead = viewModel::markAlbumCommentsRead,
@@ -1193,8 +1194,13 @@ private fun PiksRootApp(
                             onSendTestNotification = viewModel::sendTestNotification,
                             onShowToast = viewModel::showToast,
                             onLogout = viewModel::logout,
-                            onDeleteAccount = viewModel.accountDeletion::open
-                                .takeIf { state.setupStatus?.supportsAccountDeletion == true },
+                            onDeleteAccount = {
+                                if (state.user?.isAdmin == true) {
+                                    viewModel.showToast("Administrator accounts cannot be deleted.")
+                                } else {
+                                    viewModel.accountDeletion.open()
+                                }
+                            }.takeIf { state.setupStatus?.supportsAccountDeletion == true },
                             onRefreshServerStatus = viewModel::refreshSetupStatus,
                         )
                     }

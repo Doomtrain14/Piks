@@ -217,7 +217,7 @@ public enum SharedPasteboardChunker {
 public enum PiksCoreInfo {
     public static let appGroupIdentifier = "group.com.piks.ios"
     public static let urlScheme = "piks"
-    public static let fallbackCloudURL = "https://piks.doomtrain.org"
+    public static let fallbackCloudURL = "https://piks.doomlabs.cc"
 
     /// Piks Cloud endpoint, never displayed anywhere in the app UI. Debug builds can use a local test server instead,
     /// through the `PIKS_CLOUD_URL` build setting; release builds ignore it.

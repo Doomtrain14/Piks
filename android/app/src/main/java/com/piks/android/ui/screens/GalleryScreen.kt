@@ -303,6 +303,7 @@ fun GalleryScreen(
     var showBulkPermanentConfirm by remember { mutableStateOf(false) }
     var showLeaveSharedConfirm by remember(album?.id) { mutableStateOf(false) }
     var showDeleteAlbumConfirm by remember(album?.id) { mutableStateOf(false) }
+    var showRemoveFromAlbumConfirm by remember(album?.id) { mutableStateOf(false) }
     var albumMenuExpanded by remember(album?.id) { mutableStateOf(false) }
     val activeFilterCount = (if (typeFilter != "all") 1 else 0) +
         (if (encFilter != "all") 1 else 0) +
@@ -1863,7 +1864,7 @@ fun GalleryScreen(
                                     modifier = Modifier.weight(1f),
                                     onClick = {
                                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        onRemoveFromAlbum(selectedIds.toList())
+                                        showRemoveFromAlbumConfirm = true
                                     },
                                 )
                             }
@@ -2280,6 +2281,21 @@ fun GalleryScreen(
                 onLeaveSharedAlbum(album.id)
             },
             onDismiss = { showLeaveSharedConfirm = false },
+        )
+    }
+
+    if (showRemoveFromAlbumConfirm && album != null && !album.isSharedWithMe && selectedIds.isNotEmpty()) {
+        val count = selectedIds.size
+        PiksConfirmDialog(
+            title = "Remove $count ${if (count == 1) "item" else "items"} from \"${album.name}\"?",
+            description = "They will be removed from this album, while remaining safely in your library.",
+            confirmLabel = "Remove",
+            danger = true,
+            onConfirm = {
+                showRemoveFromAlbumConfirm = false
+                onRemoveFromAlbum(selectedIds.toList())
+            },
+            onDismiss = { showRemoveFromAlbumConfirm = false },
         )
     }
 

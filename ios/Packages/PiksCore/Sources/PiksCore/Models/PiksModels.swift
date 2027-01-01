@@ -2177,9 +2177,16 @@ public struct AlbumComment: Codable, Equatable, Hashable, Sendable, Identifiable
     public let hasAvatar: Bool
     public let avatarUpdatedAt: String?
     public let body: String
+    public let isEncrypted: Bool
+    public let encryptedBodyB64: String?
+    public let bodyIvB64: String?
+    public let askVersion: Int?
     public let parentId: String?
     public let replyToDisplayName: String?
     public let replyToBody: String?
+    public let replyToIsEncrypted: Bool
+    public let replyToEncryptedBodyB64: String?
+    public let replyToBodyIvB64: String?
     public let mediaId: String?
     public let mediaIsEncrypted: Bool
     public let reactions: [AlbumCommentReaction]
@@ -2195,9 +2202,16 @@ public struct AlbumComment: Codable, Equatable, Hashable, Sendable, Identifiable
         hasAvatar: Bool = false,
         avatarUpdatedAt: String? = nil,
         body: String,
+        isEncrypted: Bool = false,
+        encryptedBodyB64: String? = nil,
+        bodyIvB64: String? = nil,
+        askVersion: Int? = nil,
         parentId: String? = nil,
         replyToDisplayName: String? = nil,
         replyToBody: String? = nil,
+        replyToIsEncrypted: Bool = false,
+        replyToEncryptedBodyB64: String? = nil,
+        replyToBodyIvB64: String? = nil,
         mediaId: String? = nil,
         mediaIsEncrypted: Bool = false,
         reactions: [AlbumCommentReaction] = [],
@@ -2206,15 +2220,49 @@ public struct AlbumComment: Codable, Equatable, Hashable, Sendable, Identifiable
     ) {
         self.id = id; self.albumId = albumId; self.userId = userId; self.username = username
         self.displayName = displayName; self.hasAvatar = hasAvatar; self.avatarUpdatedAt = avatarUpdatedAt
-        self.body = body; self.parentId = parentId; self.replyToDisplayName = replyToDisplayName
-        self.replyToBody = replyToBody; self.mediaId = mediaId; self.mediaIsEncrypted = mediaIsEncrypted
+        self.body = body; self.isEncrypted = isEncrypted; self.encryptedBodyB64 = encryptedBodyB64
+        self.bodyIvB64 = bodyIvB64; self.askVersion = askVersion
+        self.parentId = parentId; self.replyToDisplayName = replyToDisplayName
+        self.replyToBody = replyToBody; self.replyToIsEncrypted = replyToIsEncrypted
+        self.replyToEncryptedBodyB64 = replyToEncryptedBodyB64; self.replyToBodyIvB64 = replyToBodyIvB64
+        self.mediaId = mediaId; self.mediaIsEncrypted = mediaIsEncrypted
         self.reactions = reactions; self.createdAt = createdAt; self.updatedAt = updatedAt
+    }
+
+    public func withDecrypted(body: String, replyToBody: String?) -> AlbumComment {
+        AlbumComment(
+            id: id,
+            albumId: albumId,
+            userId: userId,
+            username: username,
+            displayName: displayName,
+            hasAvatar: hasAvatar,
+            avatarUpdatedAt: avatarUpdatedAt,
+            body: body,
+            isEncrypted: isEncrypted,
+            encryptedBodyB64: encryptedBodyB64,
+            bodyIvB64: bodyIvB64,
+            askVersion: askVersion,
+            parentId: parentId,
+            replyToDisplayName: replyToDisplayName,
+            replyToBody: replyToBody,
+            replyToIsEncrypted: replyToIsEncrypted,
+            replyToEncryptedBodyB64: replyToEncryptedBodyB64,
+            replyToBodyIvB64: replyToBodyIvB64,
+            mediaId: mediaId,
+            mediaIsEncrypted: mediaIsEncrypted,
+            reactions: reactions,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
     }
 
     enum CodingKeys: String, CodingKey {
         case id, albumId, userId, username, displayName, hasAvatar, avatarUpdatedAt
-        case body, parentId, replyToDisplayName, replyToBody, mediaId, mediaIsEncrypted
-        case reactions, createdAt, updatedAt
+        case body, isEncrypted, encryptedBodyB64, bodyIvB64, askVersion
+        case parentId, replyToDisplayName, replyToBody
+        case replyToIsEncrypted, replyToEncryptedBodyB64, replyToBodyIvB64
+        case mediaId, mediaIsEncrypted, reactions, createdAt, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -2227,9 +2275,16 @@ public struct AlbumComment: Codable, Equatable, Hashable, Sendable, Identifiable
         hasAvatar = try c.decodeIfPresent(Bool.self, forKey: .hasAvatar) ?? false
         avatarUpdatedAt = try c.decodeIfPresent(String.self, forKey: .avatarUpdatedAt)
         body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        isEncrypted = try c.decodeIfPresent(Bool.self, forKey: .isEncrypted) ?? false
+        encryptedBodyB64 = try c.decodeIfPresent(String.self, forKey: .encryptedBodyB64)
+        bodyIvB64 = try c.decodeIfPresent(String.self, forKey: .bodyIvB64)
+        askVersion = try c.decodeIfPresent(Int.self, forKey: .askVersion)
         parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
         replyToDisplayName = try c.decodeIfPresent(String.self, forKey: .replyToDisplayName)
         replyToBody = try c.decodeIfPresent(String.self, forKey: .replyToBody)
+        replyToIsEncrypted = try c.decodeIfPresent(Bool.self, forKey: .replyToIsEncrypted) ?? false
+        replyToEncryptedBodyB64 = try c.decodeIfPresent(String.self, forKey: .replyToEncryptedBodyB64)
+        replyToBodyIvB64 = try c.decodeIfPresent(String.self, forKey: .replyToBodyIvB64)
         mediaId = try c.decodeIfPresent(String.self, forKey: .mediaId)
         mediaIsEncrypted = try c.decodeIfPresent(Bool.self, forKey: .mediaIsEncrypted) ?? false
         reactions = try c.decodeIfPresent([AlbumCommentReaction].self, forKey: .reactions) ?? []
@@ -2260,6 +2315,12 @@ public struct AlbumCommentsResponse: Codable, Sendable {
     public let unreadCount: Int
     /// Receipts of the other album members (empty on older servers).
     public let receipts: [AlbumChatReceipt]
+
+    public init(comments: [AlbumComment], unreadCount: Int = 0, receipts: [AlbumChatReceipt] = []) {
+        self.comments = comments
+        self.unreadCount = unreadCount
+        self.receipts = receipts
+    }
 
     enum CodingKeys: String, CodingKey { case comments, unreadCount, receipts }
     public init(from decoder: Decoder) throws {

@@ -4077,8 +4077,59 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     fun cachedAlbumComments(albumId: String): AlbumCommentsResponse? = chatCache[albumId]
 
-    suspend fun loadAlbumComments(albumId: String): AlbumCommentsResponse =
-        container.api.listAlbumComments(albumId).also { chatCache[albumId] = it }
+    private fun findAlbumById(albumId: String): AlbumSummary? =
+        _state.value.albums.firstOrNull { it.id == albumId }
+            ?: _state.value.sharedAlbums.firstOrNull { it.id == albumId }
+            ?: _state.value.chatTargetAlbum?.takeIf { it.id == albumId }
+
+    private suspend fun resolveChatAsk(albumId: String): Pair<ByteArray, Int>? {
+        val album = findAlbumById(albumId) ?: return null
+        val ask = container.vaultManager.resolveAlbumShareKey(album) ?: return null
+        val version = album.askVersion.takeIf { it > 0 } ?: 1
+        return ask to version
+    }
+
+    private fun decryptCommentWithAsk(albumId: String, comment: AlbumComment, ask: ByteArray?): AlbumComment {
+        if (!comment.isEncrypted && !comment.replyToIsEncrypted) return comment
+        if (ask == null) return comment
+        val decryptedBody = if (comment.isEncrypted && !comment.encryptedBodyB64.isNullOrBlank() && !comment.bodyIvB64.isNullOrBlank()) {
+            runCatching {
+                PiksCryptoEngine.decryptAlbumChatMessage(ask, albumId, comment.encryptedBodyB64, comment.bodyIvB64)
+            }.getOrDefault("")
+        } else {
+            comment.body
+        }
+        val decryptedReply = if (comment.replyToIsEncrypted && !comment.replyToEncryptedBodyB64.isNullOrBlank() && !comment.replyToBodyIvB64.isNullOrBlank()) {
+            runCatching {
+                PiksCryptoEngine.decryptAlbumChatMessage(ask, albumId, comment.replyToEncryptedBodyB64, comment.replyToBodyIvB64)
+            }.getOrNull()
+        } else {
+            comment.replyToBody
+        }
+        return comment.copy(body = decryptedBody, replyToBody = decryptedReply)
+    }
+
+    suspend fun decryptAlbumComment(albumId: String, comment: AlbumComment): AlbumComment {
+        if (!comment.isEncrypted && !comment.replyToIsEncrypted) return comment
+        val askPair = resolveChatAsk(albumId) ?: return comment
+        return try {
+            decryptCommentWithAsk(albumId, comment, askPair.first)
+        } finally {
+            askPair.first.fill(0)
+        }
+    }
+
+    suspend fun loadAlbumComments(albumId: String): AlbumCommentsResponse {
+        val raw = container.api.listAlbumComments(albumId)
+        val askPair = resolveChatAsk(albumId)
+        val decrypted = try {
+            raw.copy(comments = raw.comments.map { decryptCommentWithAsk(albumId, it, askPair?.first) })
+        } finally {
+            askPair?.first?.fill(0)
+        }
+        chatCache[albumId] = decrypted
+        return decrypted
+    }
 
     fun sendTyping(albumId: String, typing: Boolean) {
         viewModelScope.launch {
@@ -4091,7 +4142,29 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         body: String,
         parentId: String?,
         mediaId: String?,
-    ): AlbumComment = container.api.postAlbumComment(albumId, body, parentId, mediaId)
+    ): AlbumComment {
+        val askPair = resolveChatAsk(albumId)
+        return try {
+            if (askPair != null) {
+                val (ct, iv) = PiksCryptoEngine.encryptAlbumChatMessage(askPair.first, albumId, body)
+                val created = container.api.postAlbumComment(
+                    albumId = albumId,
+                    bodyText = "",
+                    parentId = parentId,
+                    mediaId = mediaId,
+                    isEncrypted = true,
+                    encryptedBodyB64 = ct,
+                    bodyIvB64 = iv,
+                    askVersion = askPair.second,
+                )
+                decryptCommentWithAsk(albumId, created, askPair.first)
+            } else {
+                container.api.postAlbumComment(albumId, body, parentId, mediaId)
+            }
+        } finally {
+            askPair?.first?.fill(0)
+        }
+    }
 
     suspend fun deleteAlbumComment(albumId: String, commentId: String) {
         container.api.deleteAlbumComment(albumId, commentId)
@@ -4101,7 +4174,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         albumId: String,
         commentId: String,
         emoji: String,
-    ): AlbumComment = container.api.toggleCommentReaction(albumId, commentId, emoji)
+    ): AlbumComment {
+        val updated = container.api.toggleCommentReaction(albumId, commentId, emoji)
+        return decryptAlbumComment(albumId, updated)
+    }
 
     fun startNotificationPolling() {
         notificationPollJob?.cancel()

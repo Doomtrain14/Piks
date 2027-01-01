@@ -296,6 +296,7 @@ fun SettingsScreen(
     var showMessageNotificationsSheet by remember { mutableStateOf(false) }
     var pinDialogMode by remember { mutableStateOf<PinDialogMode?>(null) }
     var showEditProfileDialog by remember { mutableStateOf(false) }
+    var showRemoveAvatarConfirm by remember { mutableStateOf(false) }
     var showChangeUsernameDialog by remember { mutableStateOf(false) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
@@ -2510,14 +2511,28 @@ fun SettingsScreen(
                 onPickAvatar()
             },
             onRemoveAvatar = {
-                onDeleteAvatar()
                 showEditProfileDialog = false
+                showRemoveAvatarConfirm = true
             },
             onSave = { newName ->
                 onUpdateProfile(newName, null, null)
                 showEditProfileDialog = false
             },
             onDismiss = { showEditProfileDialog = false },
+        )
+    }
+
+    if (showRemoveAvatarConfirm) {
+        PiksConfirmDialog(
+            title = "Remove profile photo?",
+            description = "Your account initials will be shown instead until you upload a new photo.",
+            confirmLabel = "Remove",
+            danger = true,
+            onConfirm = {
+                showRemoveAvatarConfirm = false
+                onDeleteAvatar()
+            },
+            onDismiss = { showRemoveAvatarConfirm = false },
         )
     }
 

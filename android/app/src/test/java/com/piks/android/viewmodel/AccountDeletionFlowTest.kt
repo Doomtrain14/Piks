@@ -108,13 +108,12 @@ class AccountDeletionFlowTest {
     private fun stillSignedIn() = MockResponse().setBody("""{"user":{"id":"u1","username":"alex","displayName":"Alex","role":"user"}}""")
 
     @Test
-    fun theButtonNeedsTheIdentityCheckAndTheWord() = runBlocking {
+    fun theButtonNeedsOnlyTheIdentityCheck() = runBlocking {
         val state = openWithPassword()
-        assertFalse(state.canSubmit("", "DELETE"))
-        assertFalse(state.canSubmit("secret", "DELET"))
-        assertTrue(state.canSubmit("secret", "delete"))
+        assertFalse(state.canSubmit("", ""))
+        assertTrue(state.canSubmit("secret", ""))
 
-        flow.submit("secret", "nope")
+        flow.submit("", "")
         assertEquals(0, deletions.size)
     }
 

@@ -39,6 +39,8 @@ public struct ShareAlbumSheet: View {
     @State private var latestCreatedUrl: String? = nil
     @State private var showRotateKeyConfirm = false
     @State private var linkPendingRevoke: AlbumPublicLink? = nil
+    @State private var recipientPendingRemove: AlbumShareRecipient? = nil
+    @State private var invitationPendingCancel: PendingAlbumInvitation? = nil
     @State private var e2eeInfoExpanded = false
     @State private var didAutoSync = false
 
@@ -311,6 +313,41 @@ public struct ShareAlbumSheet: View {
                 await autoSyncPendingKeysIfNeeded()
             }
             .alert(
+                "Remove from album?",
+                isPresented: Binding(
+                    get: { recipientPendingRemove != nil },
+                    set: { if !$0 { recipientPendingRemove = nil } }
+                ),
+                presenting: recipientPendingRemove
+            ) { target in
+                Button("Cancel", role: .cancel) { recipientPendingRemove = nil }
+                Button("Remove", role: .destructive) {
+                    recipientPendingRemove = nil
+                    Task { await removeRecipient(target.userId) }
+                }
+            } message: { target in
+                let label = target.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "@\(target.username)"
+                    : target.displayName
+                Text("\(label) will immediately lose access to \"\(album.name)\". You can invite them again later if needed.")
+            }
+            .alert(
+                "Cancel invitation?",
+                isPresented: Binding(
+                    get: { invitationPendingCancel != nil },
+                    set: { if !$0 { invitationPendingCancel = nil } }
+                ),
+                presenting: invitationPendingCancel
+            ) { target in
+                Button("Keep", role: .cancel) { invitationPendingCancel = nil }
+                Button("Cancel invitation", role: .destructive) {
+                    invitationPendingCancel = nil
+                    Task { await cancelInvitation(target) }
+                }
+            } message: { target in
+                Text("@\(target.username) will no longer be able to accept this invitation to \"\(album.name)\".")
+            }
+            .alert(
                 "Delete public link?",
                 isPresented: Binding(
                     get: { linkPendingRevoke != nil },
@@ -397,7 +434,7 @@ public struct ShareAlbumSheet: View {
                 Spacer()
                 Button {
                     PiksHaptics.tap()
-                    Task { await cancelInvitation(inv) }
+                    invitationPendingCancel = inv
                 } label: {
                     Image(systemName: "xmark.circle").foregroundStyle(c.danger)
                 }
@@ -464,7 +501,7 @@ public struct ShareAlbumSheet: View {
                 Spacer()
                 Button {
                     PiksHaptics.tap()
-                    Task { await removeRecipient(r.userId) }
+                    recipientPendingRemove = r
                 } label: {
                     Image(systemName: "trash").foregroundStyle(c.danger)
                 }

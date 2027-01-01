@@ -56,6 +56,8 @@ public struct SettingsScreen: View {
     // In-app diagnostics & sign out
     @State private var showDiagnostics = false
     @State private var showSignOutConfirm = false
+    @State private var showAdminDeleteBlockedAlert = false
+    @State private var showRemoveAvatarConfirm = false
     @State private var showMessageNotifications = false
     @State private var showGridSheet = false
     /// Same width the photo grid gets, so column counts shown here match the grid.
@@ -153,6 +155,22 @@ public struct SettingsScreen: View {
         .sheet(isPresented: $showFolderStructureSheet) { folderStructureSheet }
         .sheet(isPresented: $showChangePassword) { changePasswordSheet }
         .sheet(isPresented: $showChangeUsername) { changeUsernameSheet }
+        .alert("Administrator accounts cannot be deleted", isPresented: $showAdminDeleteBlockedAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Deleting an administrator account from Delete Account is not permitted.")
+        }
+        .alert("Remove profile photo?", isPresented: $showRemoveAvatarConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) {
+                Task {
+                    await vm.deleteAvatar()
+                    showEditProfile = false
+                }
+            }
+        } message: {
+            Text("Your account initials will be shown instead until you upload a new photo.")
+        }
         .sheet(item: $pinSheetMode) { mode in pinActionSheet(mode: mode) }
         .sheet(isPresented: $showDiagnostics) { diagnosticsSheet }
         .sheet(isPresented: $showGridSheet) { photoGridSheet }
@@ -788,7 +806,12 @@ public struct SettingsScreen: View {
                     iconTint: c.danger,
                     iconBg: c.dangerSoft
                 ) {
-                    vm.accountDeletion.open()
+                    if vm.user?.isAdmin == true {
+                        showAdminDeleteBlockedAlert = true
+                        vm.showToast("Administrator accounts cannot be deleted.")
+                    } else {
+                        vm.accountDeletion.open()
+                    }
                 }
             }
         }
@@ -1036,10 +1059,8 @@ public struct SettingsScreen: View {
 
                             if u.hasAvatar {
                                 PiksSecondaryButton(title: "Remove", danger: true) {
-                                    Task {
-                                        await vm.deleteAvatar()
-                                        showEditProfile = false
-                                    }
+                                    PiksHaptics.tap()
+                                    showRemoveAvatarConfirm = true
                                 }
                             }
                         }

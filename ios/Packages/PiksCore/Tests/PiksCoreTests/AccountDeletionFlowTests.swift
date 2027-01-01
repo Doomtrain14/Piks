@@ -68,13 +68,12 @@ final class AccountDeletionFlowTests: XCTestCase {
 
     private func state() throws -> AccountDeletionState { try XCTUnwrap(flow.state) }
 
-    func testTheButtonNeedsTheIdentityCheckAndTheWord() async throws {
+    func testTheButtonNeedsOnlyTheIdentityCheck() async throws {
         await openWithPassword()
-        XCTAssertFalse(try state().canSubmit(password: "", typedWord: "DELETE"))
-        XCTAssertFalse(try state().canSubmit(password: "secret", typedWord: "DELET"))
-        XCTAssertTrue(try state().canSubmit(password: "secret", typedWord: "delete"))
+        XCTAssertFalse(try state().canSubmit(password: "", typedWord: ""))
+        XCTAssertTrue(try state().canSubmit(password: "secret", typedWord: ""))
 
-        await flow.submit(password: "secret", typedWord: "nope")
+        await flow.submit(password: "", typedWord: "")
         XCTAssertEqual(api.sent, [])
     }
 

@@ -147,6 +147,8 @@ fun ShareAlbumSheet(
     var busy by remember { mutableStateOf(false) }
     var confirmRotate by remember { mutableStateOf(false) }
     var linkPendingDelete by remember { mutableStateOf<AlbumPublicLink?>(null) }
+    var recipientPendingRemove by remember { mutableStateOf<AlbumShareRecipient?>(null) }
+    var invitationPendingCancel by remember { mutableStateOf<PendingAlbumInvitation?>(null) }
     var showEncHint by remember { mutableStateOf(false) }
 
     // Invite-by-username state
@@ -540,15 +542,7 @@ fun ShareAlbumSheet(
                                 }
                                 TextButton(
                                     enabled = !busy,
-                                    onClick = {
-                                        scope.launch {
-                                            busy = true
-                                            runCatching { onCancelInvitation(album.id, inv.id, inv.username) }
-                                                .onSuccess { details = it }
-                                                .onFailure { onShowToast(PiksAlbumSharing.problem(it)) }
-                                            busy = false
-                                        }
-                                    },
+                                    onClick = { invitationPendingCancel = inv },
                                 ) {
                                     Text("Cancel", color = c.danger, style = MaterialTheme.typography.labelMedium)
                                 }
@@ -717,16 +711,7 @@ fun ShareAlbumSheet(
                                     busy = false
                                 }
                             },
-                            onRemove = {
-                                scope.launch {
-                                    busy = true
-                                    runCatching {
-                                        onRemoveUserShare(album.id, recipient.userId, recipient.displayName)
-                                    }.onSuccess { details = it }
-                                        .onFailure { onShowToast(it.message ?: "Failed to remove") }
-                                    busy = false
-                                }
-                            },
+                            onRemove = { recipientPendingRemove = recipient },
                         )
                     }
                 }
@@ -1020,6 +1005,47 @@ fun ShareAlbumSheet(
                 }
             }
         }
+    }
+
+    recipientPendingRemove?.let { target ->
+        val targetLabel = target.displayName.ifBlank { "@${target.username}" }
+        PiksConfirmDialog(
+            title = "Remove $targetLabel?",
+            description = "They will immediately lose access to \"${album.name}\". You can invite them again later if needed.",
+            confirmLabel = "Remove",
+            danger = true,
+            onConfirm = {
+                recipientPendingRemove = null
+                scope.launch {
+                    busy = true
+                    runCatching { onRemoveUserShare(album.id, target.userId, target.displayName) }
+                        .onSuccess { details = it }
+                        .onFailure { onShowToast(it.message ?: "Failed to remove") }
+                    busy = false
+                }
+            },
+            onDismiss = { recipientPendingRemove = null },
+        )
+    }
+
+    invitationPendingCancel?.let { target ->
+        PiksConfirmDialog(
+            title = "Cancel invitation to @${target.username}?",
+            description = "@${target.username} will no longer be able to accept this invitation to \"${album.name}\".",
+            confirmLabel = "Cancel invitation",
+            danger = true,
+            onConfirm = {
+                invitationPendingCancel = null
+                scope.launch {
+                    busy = true
+                    runCatching { onCancelInvitation(album.id, target.id, target.username) }
+                        .onSuccess { details = it }
+                        .onFailure { onShowToast(PiksAlbumSharing.problem(it)) }
+                    busy = false
+                }
+            },
+            onDismiss = { invitationPendingCancel = null },
+        )
     }
 
     linkPendingDelete?.let { target ->

@@ -1106,9 +1106,20 @@ class PiksApiClient(
         bodyText: String,
         parentId: String? = null,
         mediaId: String? = null,
+        isEncrypted: Boolean = false,
+        encryptedBodyB64: String? = null,
+        bodyIvB64: String? = null,
+        askVersion: Int? = null,
     ): AlbumComment {
         val body = buildJsonObject {
-            put("body", bodyText)
+            if (isEncrypted && !encryptedBodyB64.isNullOrBlank() && !bodyIvB64.isNullOrBlank()) {
+                put("isEncrypted", true)
+                put("encryptedBodyB64", encryptedBodyB64)
+                put("bodyIvB64", bodyIvB64)
+                if (askVersion != null && askVersion > 0) put("askVersion", askVersion)
+            } else {
+                put("body", bodyText)
+            }
             if (!parentId.isNullOrBlank()) put("parentId", parentId)
             if (!mediaId.isNullOrBlank()) put("mediaId", mediaId)
         }

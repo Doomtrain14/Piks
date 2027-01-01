@@ -56,4 +56,28 @@ final class PiksAlbumSharingTests: XCTestCase {
         XCTAssertEqual(PiksAlbumSharing.keyTargets(details, rotate: false).map(\.userId), ["u2"])
         XCTAssertTrue(PiksAlbumSharing.keysMissing(details))
     }
+
+    func testEncryptedAlbumChatMessageRoundTripAndAadBinding() throws {
+        let ask = PiksCryptoEngine.generateAlbumShareKey()
+        let (ct, iv) = try PiksCryptoEngine.encryptAlbumChatMessage(
+            albumShareKey: ask,
+            albumId: "album-42",
+            plaintext: "Hello encrypted album! 📸"
+        )
+        let decrypted = try PiksCryptoEngine.decryptAlbumChatMessage(
+            albumShareKey: ask,
+            albumId: "album-42",
+            encryptedBodyB64: ct,
+            bodyIvB64: iv
+        )
+        XCTAssertEqual(decrypted, "Hello encrypted album! 📸")
+        XCTAssertThrowsError(
+            try PiksCryptoEngine.decryptAlbumChatMessage(
+                albumShareKey: ask,
+                albumId: "wrong-album",
+                encryptedBodyB64: ct,
+                bodyIvB64: iv
+            )
+        )
+    }
 }

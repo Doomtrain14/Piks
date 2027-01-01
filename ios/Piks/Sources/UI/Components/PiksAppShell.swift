@@ -178,6 +178,12 @@ public struct PiksAppShell: View {
             .tint(c.accent)
             .preferredColorScheme(sheetColorScheme)
         }
+        .onChange(of: vm.accountDeletion.state != nil) { _, isDeletingAccount in
+            if isDeletingAccount {
+                showSettingsModal = false
+                showAdminModal = false
+            }
+        }
         .sheet(isPresented: $showAdminModal) {
             NavigationStack {
                 AdminScreen(vm: vm)

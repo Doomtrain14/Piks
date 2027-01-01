@@ -239,6 +239,48 @@ public enum PiksCryptoEngine {
         return hkdfSha256(ikm: masterKey, salt: zeroSalt, info: Data("piks-search-index-v1".utf8))
     }
 
+    /// RFC 5869 HKDF-SHA256 with 32-byte zero salt and info "piks-album-chat-v1" for E2EE album messages.
+    public static func deriveAlbumChatSubkey(albumShareKey: Data) -> Data {
+        let zeroSalt = Data(repeating: 0, count: 32)
+        return hkdfSha256(ikm: albumShareKey, salt: zeroSalt, info: Data("piks-album-chat-v1".utf8))
+    }
+
+    public static func encryptAlbumChatMessage(
+        albumShareKey: Data,
+        albumId: String,
+        plaintext: String
+    ) throws -> (encryptedBodyB64: String, bodyIvB64: String) {
+        var chatKey = deriveAlbumChatSubkey(albumShareKey: albumShareKey)
+        defer { chatKey.zeroOut() }
+        let iv = randomBytes(12)
+        let aad = Data("piks-chat-v1:\(albumId)".utf8)
+        let ct = try aesGcmEncrypt(
+            keyBytes: chatKey,
+            nonce: iv,
+            plaintext: Data(plaintext.utf8),
+            aad: aad
+        )
+        return (toBase64(ct), toBase64(iv))
+    }
+
+    public static func decryptAlbumChatMessage(
+        albumShareKey: Data,
+        albumId: String,
+        encryptedBodyB64: String,
+        bodyIvB64: String
+    ) throws -> String {
+        var chatKey = deriveAlbumChatSubkey(albumShareKey: albumShareKey)
+        defer { chatKey.zeroOut() }
+        let aad = Data("piks-chat-v1:\(albumId)".utf8)
+        let pt = try aesGcmDecrypt(
+            keyBytes: chatKey,
+            nonce: try fromBase64(bodyIvB64),
+            ciphertextAndTag: try fromBase64(encryptedBodyB64),
+            aad: aad
+        )
+        return String(decoding: pt, as: UTF8.self)
+    }
+
     public static func encryptSearchPayload(
         searchKey: Data,
         payload: DecryptedSearchPayload

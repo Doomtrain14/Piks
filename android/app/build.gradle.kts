@@ -43,7 +43,7 @@ val hasReleaseKeystore = keystorePropsFile.exists() &&
 
 val computedVersionName = "$versionMajor.$versionMinor.$versionBuild"
 val computedVersionCode = maxOf(1, versionMajor * 100_000 + versionMinor * 1_000 + versionBuild)
-val piksCloudUrl = "https://piks.doomtrain.org"
+val piksCloudUrl = "https://piks.doomlabs.cc"
 // Debug builds can use a local test server as Piks Cloud: -PpiksCloudUrl=http://10.0.2.2:8080. Release builds ignore it.
 val debugCloudUrl = (project.findProperty("piksCloudUrl")?.toString()?.trim()?.ifEmpty { null } ?: piksCloudUrl).trimEnd('/')
 

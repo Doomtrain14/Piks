@@ -34,15 +34,14 @@ data class AccountDeletionState(
 ) {
     val busy: Boolean get() = deleting || checkingOutcome
 
-    fun canSubmit(password: String, typedWord: String): Boolean {
-        val word = info?.confirmationText ?: return false
+    fun canSubmit(password: String, typedWord: String = ""): Boolean {
+        if (info == null) return false
         val identified = when (check) {
             IdentityCheck.PASSWORD -> password.isNotEmpty()
             IdentityCheck.GOOGLE -> googleConfirmed
             null -> false
         }
-        return !loading && !busy && !outcomeUnknown && blocked == null && identified &&
-            PiksAccountDeletion.isConfirmed(typedWord, word)
+        return !loading && !busy && !outcomeUnknown && blocked == null && identified
     }
 }
 
@@ -144,7 +143,7 @@ class AccountDeletionFlow(
         }
     }
 
-    fun submit(password: String, typedWord: String) {
+    fun submit(password: String, typedWord: String = "") {
         val current = _state.value ?: return
         val info = current.info ?: return
         if (!current.canSubmit(password, typedWord)) return

@@ -210,6 +210,43 @@ object PiksCryptoEngine {
      */
     fun deriveSearchSubkey(masterKey: ByteArray): ByteArray = hkdfSha256(masterKey, "piks-search-index-v1")
 
+    /**
+     * RFC 5869 HKDF-SHA256 with zero salt and info "piks-album-chat-v1" for E2EE album messages.
+     */
+    fun deriveAlbumChatSubkey(albumShareKey: ByteArray): ByteArray = hkdfSha256(albumShareKey, "piks-album-chat-v1")
+
+    fun encryptAlbumChatMessage(
+        albumShareKey: ByteArray,
+        albumId: String,
+        plaintext: String,
+    ): Pair<String, String> {
+        val chatKey = deriveAlbumChatSubkey(albumShareKey)
+        return try {
+            val iv = randomBytes(12)
+            val aad = "piks-chat-v1:$albumId".toByteArray(Charsets.UTF_8)
+            val cipher = aesGcmEncrypt(chatKey, iv, plaintext.toByteArray(Charsets.UTF_8), aad)
+            toBase64(cipher) to toBase64(iv)
+        } finally {
+            chatKey.fill(0)
+        }
+    }
+
+    fun decryptAlbumChatMessage(
+        albumShareKey: ByteArray,
+        albumId: String,
+        encryptedBodyB64: String,
+        bodyIvB64: String,
+    ): String {
+        val chatKey = deriveAlbumChatSubkey(albumShareKey)
+        return try {
+            val aad = "piks-chat-v1:$albumId".toByteArray(Charsets.UTF_8)
+            val plain = aesGcmDecrypt(chatKey, fromBase64(bodyIvB64), fromBase64(encryptedBodyB64), aad)
+            plain.toString(Charsets.UTF_8)
+        } finally {
+            chatKey.fill(0)
+        }
+    }
+
     fun encryptSearchPayload(searchKey: ByteArray, payload: DecryptedSearchPayload): Pair<String, String> {
         val iv = randomBytes(12)
         val encoded = json.encodeToString(DecryptedSearchPayload.serializer(), payload).toByteArray(Charsets.UTF_8)

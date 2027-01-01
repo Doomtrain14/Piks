@@ -150,7 +150,7 @@ public enum PiksAccountDeletion {
     }
 
     public enum Blocked: Equatable, Sendable {
-        case lastAdmin, noIdentityCheck
+        case adminAccount, lastAdmin, noIdentityCheck
     }
 
     /// The server takes sign-ins up to 10 minutes old, but Apple's one-time code only lasts 5. Both leave some room.
@@ -169,6 +169,7 @@ public enum PiksAccountDeletion {
     }
 
     public static func blocked(info: AccountDeletionInfo, checks: [IdentityCheck]) -> Blocked? {
+        if info.blockedReason == "ADMIN_ACCOUNT" { return .adminAccount }
         if info.blockedReason == "LAST_ADMIN" { return .lastAdmin }
         return checks.isEmpty ? .noIdentityCheck : nil
     }
@@ -265,6 +266,8 @@ public enum PiksAccountDeletion {
     private static func refusal(_ error: ApiException) -> Failure {
         if error.status == 401 { return .signedOut }
         switch error.code {
+        case "ADMIN_ACCOUNT":
+            return .notPossible(.adminAccount)
         case "LAST_ADMIN":
             return .notPossible(.lastAdmin)
         case "REAUTH_UNAVAILABLE":
