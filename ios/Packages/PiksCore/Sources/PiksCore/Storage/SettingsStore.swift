@@ -474,6 +474,41 @@ public final class SettingsStore: @unchecked Sendable {
         defaults.set(accountKey, forKey: Keys.lastAccountKey)
     }
 
+    /// The account whose deletion was sent to the server without an answer yet, or empty.
+    public func getPendingAccountDeletion() -> String {
+        defaults.string(forKey: Keys.pendingAccountDeletion) ?? ""
+    }
+
+    public func setPendingAccountDeletion(_ accountKey: String?) {
+        if let accountKey, !accountKey.isEmpty {
+            defaults.set(accountKey, forKey: Keys.pendingAccountDeletion)
+        } else {
+            defaults.removeObject(forKey: Keys.pendingAccountDeletion)
+        }
+    }
+
+    /// Everything a deleted account leaves in the settings. Choices that belong to the device stay, such as the theme.
+    public func forgetLastAccount() {
+        let accountKey = Self.normalizeAccountKey(getLastAccountKey())
+        let onboarded = Self.splitLines(defaults.string(forKey: Keys.onboardedAccounts))
+            .filter { Self.normalizeAccountKey($0) != accountKey }
+        defaults.set(onboarded.joined(separator: "\n"), forKey: Keys.onboardedAccounts)
+        updateBackupSettings {
+            $0.autoBackupEnabled = false
+            $0.alwaysOnMonitor = false
+            $0.targetAlbumId = ""
+            $0.lastScanEpochMs = 0
+        }
+        defaults.removeObject(forKey: Keys.lastAccountKey)
+        saveCachedUserProfile(nil, serverUrl: "")
+        saveCachedAlbumChoices([])
+        clearRecentSearches()
+        recentTags = []
+        defaults.removeObject(forKey: Keys.recentTags)
+        setSmartSearchLastSyncIso("")
+        setPendingAccountDeletion(nil)
+    }
+
     public func saveCachedUserProfile(_ profile: UserProfile?, serverUrl: String) {
         let normalized = Self.normalizeServerUrl(serverUrl)
         guard let profile, !normalized.isEmpty,
@@ -628,6 +663,7 @@ public final class SettingsStore: @unchecked Sendable {
         static let cachedUserProfileJson = "cached_user_profile_json"
         static let cachedUserProfileServer = "cached_user_profile_server"
         static let onboardedAccounts = "onboarded_accounts"
+        static let pendingAccountDeletion = "pending_account_deletion"
         static let themeMode = "theme_mode"
         static let mapTheme = "map_theme"
         static let gridDensity = "grid_density"

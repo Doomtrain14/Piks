@@ -52,6 +52,10 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         }
     }
 
+    public func removeDeliveredNotifications() {
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+    }
+
     public func requestAuthorizationIfNeeded() {
         let shouldRequest: Bool = lock.withLock {
             if requestedAuth { return false }

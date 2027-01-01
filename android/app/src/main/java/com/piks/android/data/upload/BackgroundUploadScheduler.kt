@@ -342,6 +342,20 @@ class BackgroundUploadScheduler(
         workManager.cancelUniqueWork(WORK_UPLOAD_QUEUE)
     }
 
+    /** Stops uploads and background backup for good and removes the copies waiting to be uploaded. */
+    suspend fun cancelEverything() = withContext(Dispatchers.IO) {
+        listOf(
+            WORK_UPLOAD_QUEUE,
+            WORK_UPLOAD_WATCHDOG,
+            WORK_AUTO_SCAN_PERIODIC,
+            WORK_AUTO_SCAN_CONTENT_TRIGGER,
+            WORK_AUTO_SCAN_INCREMENTAL,
+            WORK_AUTO_SCAN_NOW,
+        ).forEach { workManager.cancelUniqueWork(it) }
+        runCatching { File(context.cacheDir, "piks_upload_queue").deleteRecursively() }
+        Unit
+    }
+
     /**
      * Resolves a manual picker / Share-sheet URI back to its real MediaStore (_ID, DATE_MODIFIED)
      * so uploaded files are tracked in backed_up_media, skipped by Auto-Backup, and eligible for Free Up Space.

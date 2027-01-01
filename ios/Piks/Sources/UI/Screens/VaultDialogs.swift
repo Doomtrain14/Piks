@@ -410,10 +410,11 @@ public struct PasswordConfirmSheet: View {
     }
 }
 
-/// The word "delete" with a copy button, and the field to type or paste it into.
-private struct TypedDeleteConfirmation: View {
+/// The word to type with a copy button, and the field to type or paste it into.
+struct TypedDeleteConfirmation: View {
     @Environment(\.piksColors) private var c
     @Binding var text: String
+    var word = PiksPermanentDeletion.word
 
     @State private var copied = false
 
@@ -423,12 +424,12 @@ private struct TypedDeleteConfirmation: View {
                 .font(.piks(13))
                 .foregroundStyle(c.muted)
             HStack(spacing: 8) {
-                Text(PiksPermanentDeletion.word)
+                Text(word)
                     .font(.piksMono(.callout, weight: .semibold))
                     .foregroundStyle(c.ink)
                 Spacer(minLength: 0)
                 Button {
-                    UIPasteboard.general.string = PiksPermanentDeletion.word
+                    UIPasteboard.general.string = word
                     PiksHaptics.success()
                     copied = true
                 } label: {
@@ -447,7 +448,7 @@ private struct TypedDeleteConfirmation: View {
             .padding(.horizontal, 12)
             .background(c.surfaceSubtle)
             .clipShape(RoundedRectangle(cornerRadius: 8))
-            PiksTextField("Type \(PiksPermanentDeletion.word)", text: $text)
+            PiksTextField("Type \(word)", text: $text)
         }
         .task(id: copied) {
             guard copied else { return }

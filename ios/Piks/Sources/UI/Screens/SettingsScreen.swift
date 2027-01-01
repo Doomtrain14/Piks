@@ -112,6 +112,7 @@ public struct SettingsScreen: View {
             displayNameInput = vm.user?.displayName ?? ""
             customHexInput = vm.settings.accentColorHex
             vm.refreshCacheStats()
+            Task { await vm.refreshSetupStatus() }
             Task { await vm.scanLocalCleanup(clearSummary: false) }
         }
         .onChange(of: avatarPickerItem) { _, picked in
@@ -717,6 +718,21 @@ public struct SettingsScreen: View {
                 currentPw = ""; newPw = ""; pwError = nil
                 showChangePassword = true
             }
+
+            if vm.setupStatus?.supportsAccountDeletion == true {
+                cardDivider
+
+                settingsNavRow(
+                    icon: "person.crop.circle.badge.minus",
+                    title: "Delete Account",
+                    subtitle: "Remove your account and everything in it",
+                    titleColor: c.danger,
+                    iconTint: c.danger,
+                    iconBg: c.dangerSoft
+                ) {
+                    vm.accountDeletion.open()
+                }
+            }
         }
     }
 
@@ -896,6 +912,7 @@ public struct SettingsScreen: View {
         title: String,
         subtitle: String,
         badge: (String, Color, Color)? = nil,
+        titleColor: Color? = nil,
         iconTint: Color? = nil,
         iconBg: Color? = nil,
         action: @escaping () -> Void
@@ -909,7 +926,7 @@ public struct SettingsScreen: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.piks(14, weight: .semibold))
-                        .foregroundStyle(c.ink)
+                        .foregroundStyle(titleColor ?? c.ink)
                         .lineLimit(1)
                     Text(subtitle)
                         .font(.piks(12))

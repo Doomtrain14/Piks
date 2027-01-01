@@ -594,6 +594,7 @@ data class SetupStatusResponse(
     val freeQuotaBytes: Long = 0L,
     val defaultUserQuotaBytes: Long = 0L,
     val requireEncryption: Boolean = true,
+    val supportsAccountDeletion: Boolean = false,
     val plans: List<CloudSubscriptionPlan> = emptyList(),
 ) {
     fun effectiveFreeQuotaBytes(): Long =
@@ -629,6 +630,38 @@ data class SetupStatusResponse(
         }
     }
 }
+
+/** What the server says before an account is deleted. */
+@Serializable
+data class AccountDeletionInfo(
+    val canDelete: Boolean = false,
+    val blockedReason: String? = null,
+    val confirmationText: String = "DELETE",
+    val reauthMethods: List<String> = emptyList(),
+    val mediaCount: Int = 0,
+    val albumCount: Int = 0,
+    val sharedAlbumCount: Int = 0,
+    val activeSubscription: AccountSubscription? = null,
+)
+
+@Serializable
+data class AccountSubscription(
+    val provider: String = "",
+    val productId: String = "",
+    val tier: String = "",
+    val status: String = "",
+    val expiresAt: String? = null,
+    val autoRenew: Boolean = true,
+    val manageUrl: String? = null,
+)
+
+@Serializable
+data class AccountDeletionResult(
+    val ok: Boolean,
+    val deletedMedia: Int = 0,
+    val pendingFiles: Int = 0,
+    val appleRevocation: String = "not_applicable",
+)
 
 @Serializable
 data class OAuthAuthResponse(
@@ -809,6 +842,7 @@ data class AdminSettingsResponse(val settings: SystemSettings)
 @Serializable
 data class ApiErrorBody(
     val error: String? = null,
+    val message: String? = null,
     val code: String? = null,
     val expectedOffset: Long? = null,
 )

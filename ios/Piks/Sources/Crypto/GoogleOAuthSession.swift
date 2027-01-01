@@ -59,7 +59,7 @@ public final class GoogleOAuthSession: NSObject, ASWebAuthenticationPresentation
             .replacingOccurrences(of: "=", with: "")
     }
 
-    public func signIn(clientID: String) async throws -> String {
+    public func signIn(clientID: String, chooseAccount: Bool = false) async throws -> String {
         let trimmedID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedID.isEmpty, let scheme = Self.reversedClientID(from: trimmedID) else {
             throw PiksOAuthError.notConfigured(
@@ -82,6 +82,7 @@ public final class GoogleOAuthSession: NSObject, ASWebAuthenticationPresentation
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "state", value: state),
         ]
+        if chooseAccount { comps.queryItems?.append(URLQueryItem(name: "prompt", value: "select_account")) }
         guard let authURL = comps.url else {
             throw PiksOAuthError.invalidCallback
         }

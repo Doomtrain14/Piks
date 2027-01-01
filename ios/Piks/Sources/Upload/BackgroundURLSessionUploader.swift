@@ -43,6 +43,12 @@ public final class BackgroundURLSessionUploader: NSObject, URLSessionDataDelegat
         _ = session
     }
 
+    /// Stops transfers that go on outside the app and removes the pieces waiting to be sent.
+    public func cancelEverything() {
+        session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+        try? FileManager.default.removeItem(at: stagingDir)
+    }
+
     public func setSystemCompletionHandler(_ handler: @escaping () -> Void) {
         lock.withLock {
             systemCompletionHandler = handler

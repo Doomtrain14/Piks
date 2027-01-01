@@ -37,6 +37,15 @@ public final class PlaceNameResolver: @unchecked Sendable {
         }
     }
 
+    @MainActor
+    public func clear() {
+        lock.withLock {
+            cache.removeAll()
+            UserDefaults.standard.removeObject(forKey: Self.storageKey)
+        }
+        version += 1
+    }
+
     private func coordKey(lat: Double, lng: Double, detail: String = "poi") -> String {
         if detail == "area" {
             return String(format: "area3:%.2f,%.2f", lat, lng)

@@ -11,8 +11,10 @@ import androidx.lifecycle.viewModelScope
 import com.piks.android.AppContainer
 import com.piks.android.crypto.PiksCryptoEngine
 import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.PiksAccountDeletion
 import com.piks.android.data.PiksAccountPassword
 import com.piks.android.data.PiksEncryptedDeletion
+import com.piks.android.data.PiksSignInNotice
 import com.piks.android.data.api.AdminOverview
 import com.piks.android.data.api.AdminUserSummary
 import com.piks.android.data.api.AlbumActivityNotification
@@ -66,6 +68,7 @@ import com.piks.android.media.MemoriesHelper
 import com.piks.android.media.PreparedShareFile
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.NavSection
+import androidx.core.app.NotificationManagerCompat
 import java.io.File
 import com.piks.android.data.upload.NotificationSyncWorker
 import com.piks.android.data.realtime.MessageListenerService
@@ -210,6 +213,7 @@ data class MainUiState(
     val setupStatus: SetupStatusResponse? = null,
     val authSubmitting: Boolean = false,
     val authError: String? = null,
+    val signInNotice: PiksSignInNotice? = null,
     val user: UserProfile? = null,
     val showInitialSetupWizard: Boolean = false,
 
@@ -549,10 +553,13 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun retryConnection() {
+        // The Delete Account page asks the server itself and explains the answer
+        if (accountDeletion.state.value?.busy == true) return
         _state.update { it.copy(serverUnreachable = false) }
         viewModelScope.launch {
             try {
                 val refreshed = container.api.me()
+                container.settingsStore.setPendingAccountDeletion(null)
                 _state.update { it.copy(user = refreshed, serverConnected = true, serverUnreachable = false) }
                 container.settingsStore.saveCachedUserProfile(refreshed, container.api.baseUrl())
                 applyServerUserPrefs(refreshed)
@@ -561,7 +568,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 }
             } catch (e: ApiException) {
                 if (e.status == 401) {
-                    logout()
+                    if (!finishPendingAccountDeletion()) logout()
                     return@launch
                 }
                 _state.update { it.copy(serverUnreachable = true) }
@@ -602,6 +609,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         return@launch
                     } catch (e: ApiException) {
                         if (e.status == 401) {
+                            if (finishPendingAccountDeletion()) return@launch
                             container.cookieJar.clear()
                             container.settingsStore.saveCachedUserProfile(null, savedUrl)
                         } else {
@@ -1040,6 +1048,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             container.uploadScheduler.cancelActiveUploads()
         }
         container.settingsStore.setLastAccountKey(newAccountKey)
+        container.settingsStore.setPendingAccountDeletion(null)
         container.settingsStore.saveCachedUserProfile(user, container.api.baseUrl())
 
         val needsWizard = when (user.setupWizardCompleted) {
@@ -1051,6 +1060,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             it.copy(
                 user = user,
                 authError = null,
+                signInNotice = null,
                 showInitialSetupWizard = needsWizard,
             )
         }
@@ -1251,41 +1261,106 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 container.api.logout()
             } catch (_: Exception) {
             }
-            container.cookieJar.clear()
-            container.settingsStore.saveCachedUserProfile(null, container.api.baseUrl())
-            container.vaultManager.resetOnLogout()
-            container.smartSearch.stopIndexing()
-            container.faceClustering.clearAll(alsoClearServer = false)
-            smartSearchJob?.cancel()
-            peopleReconcileJob?.cancel()
-            personPhotosJob?.cancel()
-            lastPeopleReconcileMs = 0L
-            smartSearchItemCache.clear()
-            stopNotificationPolling()
-            container.uploadScheduler.cancelActiveUploads()
-            container.syncLiveBackupMonitors(
-                autoBackupEnabled = false,
-                includeVideos = false,
-                alwaysOnMonitor = false,
+            clearSignedInState()
+        }
+    }
+
+    private suspend fun clearSignedInState(notice: PiksSignInNotice? = null, forgetAccount: Boolean = false) {
+        accountDeletion.close()
+        container.cookieJar.clear()
+        container.settingsStore.setPendingAccountDeletion(null)
+        container.settingsStore.saveCachedUserProfile(null, container.api.baseUrl())
+        container.vaultManager.resetOnLogout()
+        container.smartSearch.stopIndexing()
+        container.faceClustering.clearAll(alsoClearServer = false)
+        smartSearchJob?.cancel()
+        peopleReconcileJob?.cancel()
+        personPhotosJob?.cancel()
+        lastPeopleReconcileMs = 0L
+        smartSearchItemCache.clear()
+        stopNotificationPolling()
+        container.uploadScheduler.cancelActiveUploads()
+        container.syncLiveBackupMonitors(
+            autoBackupEnabled = false,
+            includeVideos = false,
+            alwaysOnMonitor = false,
+        )
+        if (forgetAccount) forgetDeletedAccount()
+        withContext(Dispatchers.IO) {
+            container.database.uploadQueueDao().clearAll()
+            container.database.searchIndexDao().clearAll()
+            container.settingsStore.setSmartSearchLastSyncIso("")
+            container.mediaCache.clearAll()
+            container.hdBitmapCache.evictAll()
+            container.imageLoader.memoryCache?.clear()
+            container.imageLoader.diskCache?.clear()
+        }
+        _cacheStats.value = MediaCacheStats(0L, 0L, 0)
+        _state.update {
+            MainUiState(
+                booting = false,
+                serverUrl = it.serverUrl,
+                serverConnected = it.serverConnected,
+                setupStatus = it.setupStatus,
+                signInNotice = notice,
             )
-            withContext(Dispatchers.IO) {
-                container.database.uploadQueueDao().clearAll()
-                container.database.searchIndexDao().clearAll()
-                container.settingsStore.setSmartSearchLastSyncIso("")
-                container.mediaCache.clearAll()
-                container.hdBitmapCache.evictAll()
-                container.imageLoader.memoryCache?.clear()
-                container.imageLoader.diskCache?.clear()
+        }
+    }
+
+    // --- Deleting the account ---
+
+    val accountDeletion: AccountDeletionFlow by lazy {
+        AccountDeletionFlow(
+            scope = viewModelScope,
+            api = container.api,
+            host = object : AccountDeletionFlow.Host {
+                override fun googleClientId(): String? = _state.value.setupStatus?.googleClientId
+
+                override suspend fun accountSecret(typedPassword: String): String = accountSecretFor(typedPassword)
+
+                override suspend fun setDeletionPending(pending: Boolean) {
+                    val store = container.settingsStore
+                    store.setPendingAccountDeletion(if (pending) store.getLastAccountKey() else null)
+                }
+
+                override suspend fun signOutLocally(notice: PiksSignInNotice, forgetAccount: Boolean) =
+                    clearSignedInState(notice, forgetAccount)
+            },
+        )
+    }
+
+    /** True when the server turned the session away because the account was deleted, but the answer got lost. */
+    private suspend fun finishPendingAccountDeletion(): Boolean {
+        val pending = container.settingsStore.getPendingAccountDeletion()
+        if (pending.isBlank() || pending != container.settingsStore.getLastAccountKey()) return false
+        clearSignedInState(PiksAccountDeletion.unconfirmedNotice, forgetAccount = true)
+        return true
+    }
+
+    /** What a normal sign-out keeps for the next time. The phone's own photos are never touched. */
+    private suspend fun forgetDeletedAccount() {
+        container.settingsStore.forgetLastAccount()
+        container.uploadScheduler.cancelEverything()
+        downloadJobs.values.forEach { it.cancel() }
+        downloadJobs.clear()
+        withContext(Dispatchers.IO) {
+            container.database.backedUpMediaDao().clearAll()
+            container.database.backupFolderDao().clearAll()
+            container.database.mediaUploadMetaDao().clearAll()
+            listOf("piks_share", "piks_compress").forEach {
+                runCatching { File(container.appContext.cacheDir, it).deleteRecursively() }
             }
-            _cacheStats.value = MediaCacheStats(0L, 0L, 0)
-            _state.update {
-                MainUiState(
-                    booting = false,
-                    serverUrl = it.serverUrl,
-                    serverConnected = it.serverConnected,
-                    setupStatus = it.setupStatus,
-                )
-            }
+        }
+        container.smartSearch.clearLocalIndexOnly()
+        container.placeNameResolver.clear()
+        NotificationManagerCompat.from(container.appContext).cancelAll()
+    }
+
+    /** What the server can do may have changed since the app started, for example after an update. */
+    fun refreshSetupStatus() {
+        viewModelScope.launch {
+            val status = runCatching { container.api.getSetupStatus() }.getOrNull() ?: return@launch
+            _state.update { it.copy(setupStatus = status) }
         }
     }
 

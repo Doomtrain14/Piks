@@ -72,6 +72,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Refresh
@@ -268,6 +269,9 @@ fun SettingsScreen(
     onSendTestNotification: suspend () -> String = { "" },
     onShowToast: (String) -> Unit,
     onLogout: () -> Unit,
+    /** Null when the server can't delete accounts. */
+    onDeleteAccount: (() -> Unit)? = null,
+    onRefreshServerStatus: () -> Unit = {},
 ) {
     val c = PiksThemeColors.current
     val context = LocalContext.current
@@ -310,6 +314,7 @@ fun SettingsScreen(
     }
 
     LaunchedEffect(Unit) {
+        onRefreshServerStatus()
         onRefreshCacheStats()
         onScanLocalCleanup(false)
     }
@@ -1002,6 +1007,24 @@ fun SettingsScreen(
                 },
                 onClick = { showChangePasswordDialog = true },
             )
+
+            if (onDeleteAccount != null) {
+                HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+                SettingsNavRow(
+                    title = "Delete Account",
+                    subtitle = "Remove your account and everything in it",
+                    titleColor = c.danger,
+                    leading = {
+                        SettingsIconBadge(
+                            icon = Icons.Outlined.PersonRemove,
+                            tint = c.danger,
+                            containerColor = c.dangerSoft,
+                        )
+                    },
+                    onClick = onDeleteAccount,
+                )
+            }
         }
 
         // 6. ABOUT
@@ -2467,6 +2490,7 @@ private fun SettingsNavRow(
     title: String,
     subtitle: String,
     badge: Triple<String, Color, Color>? = null,
+    titleColor: Color = PiksThemeColors.current.ink,
     leading: @Composable () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -2478,7 +2502,7 @@ private fun SettingsNavRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink)
+                Text(title, style = MaterialTheme.typography.titleSmall, color = titleColor)
                 badge?.let { (label, fg, bg) -> SettingsStatusBadge(label, fg, bg) }
             }
         },

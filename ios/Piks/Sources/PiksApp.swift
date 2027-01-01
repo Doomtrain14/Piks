@@ -142,6 +142,13 @@ private struct PiksRootView: View {
                     .zIndex(60)
             }
 
+            // Delete Account, above everything that belongs to the account and below the Vault and App Lock
+            if let deletion = vm.accountDeletion.state, let user = vm.user {
+                DeleteAccountScreen(vm: vm, state: deletion, username: user.username)
+                    .transition(.move(edge: .trailing))
+                    .zIndex(70)
+            }
+
             // Global 5-second Undo Toast Banner (iPad with sidebar: top right of the detail pane, below its header)
             if let toast = vm.activeToast {
                 let atTop = usesIPadSidebar && vm.lightboxIndex == nil
@@ -182,6 +189,7 @@ private struct PiksRootView: View {
         .tint(colorTokens.accent)
         .animation(.easeInOut(duration: 0.25), value: vm.booting || !minSplashDone)
         .animation(.easeInOut(duration: 0.2), value: vm.lightboxIndex != nil)
+        .animation(.easeInOut(duration: 0.25), value: vm.accountDeletion.state != nil)
         .animation(.easeInOut(duration: 0.2), value: vm.activeToast?.id)
         .animation(.easeInOut(duration: 0.18), value: vm.showVaultUnlockOverlay)
         .animation(.easeInOut(duration: 0.2), value: vm.isAppLocked)

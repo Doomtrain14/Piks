@@ -253,6 +253,7 @@ public final class PiksViewModel {
     @ObservationIgnored public let googleOAuth = GoogleOAuthSession()
     public var authSubmitting = false
     public var authError: String? = nil
+    public var signInNotice: PiksSignInNotice? = nil
     public var user: UserProfile? = nil
     public var showInitialSetupWizard = false
 
@@ -1266,6 +1267,7 @@ public final class PiksViewModel {
             }
         } catch let err as ApiException where err.status == 401 {
             serverConnected = true
+            if await finishPendingAccountDeletion() { return }
             container.cookieStore.clear()
             settings.saveCachedUserProfile(nil, serverUrl: savedUrl)
             user = nil
@@ -1901,7 +1903,14 @@ public final class PiksViewModel {
 
     public func logout() async {
         try? await container.api.logout()
+        await clearSignedInState()
+        showToast("Signed out")
+    }
+
+    private func clearSignedInState(notice: PiksSignInNotice? = nil, forgetAccount: Bool = false) async {
+        accountDeletion.close()
         container.cookieStore.clear()
+        settings.setPendingAccountDeletion(nil)
         settings.saveCachedUserProfile(nil, serverUrl: settings.serverUrl)
         container.vaultManager.resetOnLogout()
         container.backupCoordinator.cancelActiveUploads()
@@ -1921,6 +1930,7 @@ public final class PiksViewModel {
         refreshLocalDbSnapshots()
         refreshCacheStats()
 
+        signInNotice = notice
         user = nil
         items = []
         albums = []
@@ -1945,7 +1955,78 @@ public final class PiksViewModel {
         chatTarget = nil
         chatCache.removeAll()
         PiksNotificationManager.shared.clearSeenNotifications()
-        showToast("Signed out")
+        if forgetAccount { await forgetDeletedAccount() }
+    }
+
+    // MARK: - Deleting the Account
+
+    @ObservationIgnored public private(set) lazy var accountDeletion = AccountDeletionFlow(
+        api: container.api,
+        host: self
+    )
+
+    /// True when the server turned the session away because the account was deleted, but the answer got lost.
+    private func finishPendingAccountDeletion() async -> Bool {
+        let pending = settings.getPendingAccountDeletion()
+        guard !pending.isEmpty, pending == settings.getLastAccountKey() else { return false }
+        await clearSignedInState(notice: PiksAccountDeletion.unconfirmedNotice, forgetAccount: true)
+        return true
+    }
+
+    /// The server no longer accepts the session.
+    private func onSessionEnded() async {
+        // The Delete Account page asks the server itself and explains the answer
+        if user == nil || accountDeletion.state?.busy == true { return }
+        if await finishPendingAccountDeletion() { return }
+        await logout()
+    }
+
+    /// What a normal sign-out keeps for the next time. The photo library is never touched.
+    private func forgetDeletedAccount() async {
+        settings.forgetLastAccount()
+        container.backupCoordinator.cancelEverything()
+        sharedInboxImportTask?.cancel()
+        downloadTasks.values.forEach { $0.cancel() }
+        downloadTasks.removeAll()
+        container.database.clearAllOnAccountSwitch()
+        container.smartSearch.clearLocalIndexOnly()
+        container.placeNameResolver.clear()
+        PiksNotificationManager.shared.removeDeliveredNotifications()
+        refreshLocalDbSnapshots()
+
+        // Copies waiting to be uploaded, shared or edited
+        let temp = FileManager.default.temporaryDirectory
+        var folders = ["piks_exports", "piks_picker", "piks_edited", "piks_compress", "piks_ph_export"]
+            .map { temp.appendingPathComponent($0, isDirectory: true) }
+        folders += [localFallbackSharedInboxDir(), localFallbackSharedQueuedDir()]
+        if let groupURL = PiksCoreInfo.resolveSharedContainerURL() {
+            folders += ["SharedInbox", "SharedQueued"].map { groupURL.appendingPathComponent($0, isDirectory: true) }
+        }
+        await Task.detached { [folders] in
+            for folder in folders { try? FileManager.default.removeItem(at: folder) }
+        }.value
+    }
+
+    /// What the server can do may have changed since the app started, for example after an update.
+    public func refreshSetupStatus() async {
+        if let status = try? await container.api.getSetupStatus() { setupStatus = status }
+    }
+
+    private var googleClientID: String {
+        GoogleOAuthSession.resolveIOSClientID(serverProvided: setupStatus?.googleIosClientId)
+    }
+
+    public func confirmDeletionWithGoogle() async {
+        guard accountDeletion.beginSignIn() else { return }
+        container.appLockManager.suppressNextLockOnce()
+        do {
+            let idToken = try await googleOAuth.signIn(clientID: googleClientID, chooseAccount: true)
+            accountDeletion.finishSignIn(.google(idToken: idToken))
+        } catch PiksOAuthError.cancelled {
+            accountDeletion.finishSignIn(.cancelled)
+        } catch {
+            accountDeletion.finishSignIn(.failed("Signing in with Google didn't work. Please try again."))
+        }
     }
 
     private func onAuthenticated(_ profile: UserProfile) async {
@@ -1970,6 +2051,8 @@ public final class PiksViewModel {
             refreshCacheStats()
         }
         settings.setLastAccountKey(accountKey)
+        settings.setPendingAccountDeletion(nil)
+        signInNotice = nil
 
         // Apply server-synced appearance & grid preferences
         settings.setThemeMode(ThemeMode.fromKey(profile.themePreference))
@@ -2573,7 +2656,7 @@ public final class PiksViewModel {
             }
         } catch let err as ApiException where err.status == 401 {
             guard mediaLoadGeneration == gen else { return }
-            await logout()
+            await onSessionEnded()
         } catch {
             guard mediaLoadGeneration == gen else { return }
             serverUnreachable = true
@@ -2582,16 +2665,18 @@ public final class PiksViewModel {
     }
 
     public func retryConnection() async {
+        if accountDeletion.state?.busy == true { return }
         serverUnreachable = false
         do {
             let refreshed = try await container.api.me()
+            settings.setPendingAccountDeletion(nil)
             user = refreshed
             settings.saveCachedUserProfile(refreshed, serverUrl: settings.serverUrl)
             if vault.bundle == nil && refreshed.hasVault {
                 await vault.refreshFromServer(autoLockMins: refreshed.autoLockMinutes)
             }
         } catch let err as ApiException where err.status == 401 {
-            await logout()
+            await onSessionEnded()
             return
         } catch {
             serverUnreachable = true
@@ -4385,5 +4470,17 @@ public final class PiksViewModel {
             }
         }
         pathMonitor.start(queue: monitorQueue)
+    }
+}
+
+extension PiksViewModel: AccountDeletionHost {
+    public var canUseGoogle: Bool { !googleClientID.isEmpty }
+
+    public func setDeletionPending(_ pending: Bool) {
+        settings.setPendingAccountDeletion(pending ? settings.getLastAccountKey() : nil)
+    }
+
+    public func signOutLocally(notice: PiksSignInNotice, forgetAccount: Bool) async {
+        await clearSignedInState(notice: notice, forgetAccount: forgetAccount)
     }
 }

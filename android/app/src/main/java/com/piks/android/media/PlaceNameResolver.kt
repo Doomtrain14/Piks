@@ -49,6 +49,12 @@ class PlaceNameResolver(
         }
     }
 
+    fun clear() {
+        cache.clear()
+        prefs.edit().clear().apply()
+        _version.value += 1
+    }
+
     fun coordKey(lat: Double, lng: Double, detail: String = "poi"): String =
         if (detail == "area") {
             String.format(Locale.US, "area3:%.2f,%.2f", lat, lng)

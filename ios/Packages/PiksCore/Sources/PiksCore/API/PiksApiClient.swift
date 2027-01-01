@@ -197,6 +197,18 @@ public final class PiksApiClient: @unchecked Sendable {
         return try await requestJSONDict(method: "POST", path: "/api/auth/oauth/google", body: body)
     }
 
+    public func getAccountDeletionInfo() async throws -> AccountDeletionInfo {
+        try await requestJSON(method: "GET", path: "/api/auth/delete-account")
+    }
+
+    public func deleteAccount(
+        confirmation: String,
+        proof: AccountDeletionProof
+    ) async throws -> AccountDeletionResult {
+        let body = ["confirmation": confirmation].merging(proof.fields) { current, _ in current }
+        return try await requestJSONDict(method: "POST", path: "/api/auth/delete-account", body: body)
+    }
+
     public func verifyApplePurchase(signedTransaction: String) async throws -> AppleVerifyPurchaseResponse {
         return try await requestJSONDict(
             method: "POST",
@@ -1467,6 +1479,8 @@ public final class PiksApiClient: @unchecked Sendable {
             var expectedOffset: Int64? = nil
             if let errBody = try? decoder.decode(ApiErrorBody.self, from: data) {
                 if let e = errBody.error, !e.isEmpty { msg = e }
+                // Here `error` is only "Too Many Requests"; `message` says how long to wait
+                if errBody.code == "RATE_LIMITED", let m = errBody.message, !m.isEmpty { msg = m }
                 code = errBody.code
                 expectedOffset = errBody.expectedOffset
             }

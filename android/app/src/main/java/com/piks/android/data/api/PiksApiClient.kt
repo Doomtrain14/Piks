@@ -18,7 +18,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URLEncoder
@@ -145,6 +147,35 @@ class PiksApiClient(
             vaultRotate?.let { put("vaultRotate", json.encodeToJsonElement(VaultRotatePassphrasePayload.serializer(), it)) }
         }
         return requestJson("POST", "/api/auth/migrate-split-key", body, UserResponse.serializer()).user
+    }
+
+    suspend fun getAccountDeletionInfo(): AccountDeletionInfo =
+        requestJson("GET", "/api/auth/delete-account", serializer = AccountDeletionInfo.serializer())
+
+    /** [password] is the value sign-in sends, not always the typed one. Exactly one proof goes along. */
+    suspend fun deleteAccount(
+        confirmation: String,
+        password: String? = null,
+        googleIdToken: String? = null,
+    ): AccountDeletionResult = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("confirmation", confirmation)
+            password?.let { put("password", it) }
+            googleIdToken?.let { put("googleIdToken", it) }
+        }
+        val request = Request.Builder()
+            .url("${baseUrl()}/api/auth/delete-account")
+            .post(OneShotBody(body.toString().toRequestBody(jsonMediaType)))
+            .build()
+        executeAndParse(request, AccountDeletionResult.serializer())
+    }
+
+    /** Keeps OkHttp from quietly sending a request a second time after a dropped connection. */
+    private class OneShotBody(private val body: RequestBody) : RequestBody() {
+        override fun contentType() = body.contentType()
+        override fun contentLength() = body.contentLength()
+        override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+        override fun isOneShot() = true
     }
 
     suspend fun oauthApple(idToken: String, nonce: String?, displayName: String?): OAuthAuthResponse {
@@ -1251,6 +1282,8 @@ class PiksApiClient(
                     try {
                         val err = json.decodeFromString(ApiErrorBody.serializer(), raw)
                         if (!err.error.isNullOrBlank()) msg = err.error
+                        // Here `error` is only "Too Many Requests"; how long to wait is in `message`
+                        if (err.code == "RATE_LIMITED" && !err.message.isNullOrBlank()) msg = err.message
                         code = err.code
                         expectedOffset = err.expectedOffset
                     } catch (_: Exception) {

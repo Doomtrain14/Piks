@@ -85,6 +85,7 @@ import com.piks.android.ui.components.PiksHeaderHeight
 import com.piks.android.ui.components.PiksShellLayout
 import com.piks.android.ui.components.currentPiksShellLayout
 import com.piks.android.ui.components.piksTopBarPadding
+import com.piks.android.ui.components.requestGoogleIdToken
 import com.piks.android.ui.screens.AdminScreen
 import com.piks.android.ui.screens.AlbumChatSheet
 import com.piks.android.ui.screens.AlbumPickerDialog
@@ -92,6 +93,7 @@ import com.piks.android.ui.screens.AlbumsScreen
 import com.piks.android.ui.screens.AppLockScreen
 import com.piks.android.ui.screens.AuthScreen
 import com.piks.android.ui.screens.BackupSettingsScreen
+import com.piks.android.ui.screens.DeleteAccountScreen
 import com.piks.android.ui.screens.GalleryScreen
 import com.piks.android.ui.screens.InitialSetupWizardScreen
 import com.piks.android.ui.screens.LibraryScreen
@@ -257,6 +259,7 @@ private fun PiksRootApp(
     val vaultAutoLockDeadlineMs by viewModel.vaultAutoLockDeadlineMs.collectAsState()
     val bgKeyPersisted by viewModel.backgroundKeyPersisted.collectAsState()
     val biometricVaultEnabled by viewModel.biometricVaultEnabled.collectAsState()
+    val accountDeletion by viewModel.accountDeletion.state.collectAsState()
     val context = LocalContext.current
     val metaVersion by viewModel.metaVersion.collectAsState()
     val shareKeyVersion by viewModel.shareKeyVersion.collectAsState()
@@ -453,6 +456,7 @@ private fun PiksRootApp(
             serverCheckLatencyMs = state.serverCheckLatencyMs,
             authSubmitting = state.authSubmitting,
             authError = state.authError,
+            notice = state.signInNotice,
             onConnectServer = viewModel::checkServer,
             onLogin = viewModel::login,
             onRegister = viewModel::register,
@@ -1168,6 +1172,9 @@ private fun PiksRootApp(
                             onSendTestNotification = viewModel::sendTestNotification,
                             onShowToast = viewModel::showToast,
                             onLogout = viewModel::logout,
+                            onDeleteAccount = viewModel.accountDeletion::open
+                                .takeIf { state.setupStatus?.supportsAccountDeletion == true },
+                            onRefreshServerStatus = viewModel::refreshSetupStatus,
                         )
                     }
 
@@ -1547,6 +1554,24 @@ private fun PiksRootApp(
             onDeletePublicLink = viewModel::deleteAlbumPublicLink,
             onShowToast = viewModel::showToast,
             onDismiss = { sharingAlbum = null },
+        )
+    }
+
+    accountDeletion?.let { deletion ->
+        DeleteAccountScreen(
+            state = deletion,
+            username = user.username,
+            onClose = viewModel.accountDeletion::close,
+            onRetry = viewModel.accountDeletion::load,
+            onChooseCheck = viewModel.accountDeletion::chooseCheck,
+            onGoogleSignIn = {
+                viewModel.container.appLockManager.suppressNextLockOnce()
+                viewModel.accountDeletion.confirmWithGoogle { clientId ->
+                    requestGoogleIdToken(context, clientId, nonce = java.util.UUID.randomUUID().toString())
+                }
+            },
+            onSubmit = viewModel.accountDeletion::submit,
+            onCheckAgain = viewModel.accountDeletion::checkOutcomeAgain,
         )
     }
 

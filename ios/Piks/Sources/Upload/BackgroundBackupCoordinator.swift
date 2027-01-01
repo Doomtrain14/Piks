@@ -76,6 +76,14 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
         existing?.cancel()
     }
 
+    /// Stops uploads and background backup for good.
+    public func cancelEverything() {
+        cancelActiveUploads()
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.uploadTaskIdentifier)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.scanTaskIdentifier)
+        BackgroundURLSessionUploader.shared.cancelEverything()
+    }
+
     public func registerBackgroundTasks() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.uploadTaskIdentifier, using: nil) { [weak self] task in
             guard let processing = task as? BGProcessingTask else {

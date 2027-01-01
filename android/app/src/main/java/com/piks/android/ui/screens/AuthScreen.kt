@@ -1,14 +1,13 @@
 package com.piks.android.ui.screens
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +39,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,37 +54,30 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.NoCredentialException
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.piks.android.data.PiksSignInNotice
 import com.piks.android.data.api.SetupStatusResponse
 import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.ui.components.AnimatedPiksLogo
 import com.piks.android.ui.components.piksTopBarPadding
+import com.piks.android.ui.components.requestGoogleIdToken
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksSurfaceCard
 import com.piks.android.ui.components.PiksTextField
 import com.piks.android.ui.theme.PiksThemeColors
+import com.piks.android.viewmodel.GoogleSignInResult
 import kotlinx.coroutines.launch
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
 
 @Composable
 fun AuthScreen(
@@ -97,6 +90,7 @@ fun AuthScreen(
     serverCheckLatencyMs: Long? = null,
     authSubmitting: Boolean,
     authError: String?,
+    notice: PiksSignInNotice? = null,
     onConnectServer: (String) -> Unit,
     onLogin: (serverUrl: String, username: String, password: String) -> Unit,
     onRegister: (serverUrl: String, username: String, displayName: String, password: String) -> Unit,
@@ -225,6 +219,11 @@ fun AuthScreen(
                 )
 
                 Spacer(Modifier.height(24.dp))
+
+                notice?.let {
+                    SignInNoticeCard(it)
+                    Spacer(Modifier.height(14.dp))
+                }
 
                 PiksSurfaceCard(
                     modifier = Modifier.fillMaxWidth(),
@@ -453,47 +452,11 @@ fun AuthScreen(
                                             }
                                             scope.launch {
                                                 onSuppressNextAppLock()
-                                                val activityContext: Context = context.findActivity() ?: context
-                                                val credentialManager = CredentialManager.create(activityContext)
-                                                val result = runCatching {
-                                                    val signInOption = GetSignInWithGoogleOption.Builder(googleClientId).build()
-                                                    val req = GetCredentialRequest.Builder()
-                                                        .addCredentialOption(signInOption)
-                                                        .build()
-                                                    credentialManager.getCredential(activityContext, req)
-                                                }.recoverCatching { firstErr ->
-                                                    if (firstErr is GetCredentialCancellationException) throw firstErr
-                                                    val fallbackOption = GetGoogleIdOption.Builder()
-                                                        .setFilterByAuthorizedAccounts(false)
-                                                        .setServerClientId(googleClientId)
-                                                        .setAutoSelectEnabled(false)
-                                                        .build()
-                                                    val fallbackReq = GetCredentialRequest.Builder()
-                                                        .addCredentialOption(fallbackOption)
-                                                        .build()
-                                                    credentialManager.getCredential(activityContext, fallbackReq)
-                                                }
-                                                result.onSuccess { resp ->
-                                                    val cred = resp.credential
-                                                    if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                                                        val g = GoogleIdTokenCredential.createFrom(cred.data)
-                                                        onGoogleSignIn(activeServerUrl, g.idToken, g.displayName)
-                                                    } else {
-                                                        localError = "Unexpected credential returned by Google Sign-In."
-                                                    }
-                                                }.onFailure { err ->
-                                                    val detail = err.message.orEmpty()
-                                                    localError = when {
-                                                        detail.contains("16") || detail.contains("28444") ||
-                                                            detail.contains("reauth", ignoreCase = true) ||
-                                                            detail.contains("UNREGISTERED", ignoreCase = true) ->
-                                                            "Google rejected this app (Android OAuth client / SHA-1 not registered for com.piks.android)."
-                                                        err is NoCredentialException ->
-                                                            "Google Sign-In unavailable on this device (ensure a Google account is signed in and SHA-1 matches)."
-                                                        err is GetCredentialCancellationException ->
-                                                            "Google Sign-In was cancelled."
-                                                        else -> err.localizedMessage ?: "Google Sign-In failed."
-                                                    }
+                                                when (val result = requestGoogleIdToken(context, googleClientId)) {
+                                                    is GoogleSignInResult.Success ->
+                                                        onGoogleSignIn(activeServerUrl, result.idToken, result.displayName)
+                                                    GoogleSignInResult.Cancelled -> localError = "Google Sign-In was cancelled."
+                                                    is GoogleSignInResult.Failed -> localError = result.message
                                                 }
                                             }
                                         }
@@ -684,6 +647,50 @@ fun AuthScreen(
                     )
                     TrustChip(Icons.Outlined.CloudUpload, "Auto-Backup")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignInNoticeCard(notice: PiksSignInNotice) {
+    val c = PiksThemeColors.current
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val shape = RoundedCornerShape(8.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (notice.success) c.successSoft else c.warningSoft)
+            .border(1.dp, (if (notice.success) c.success else c.warning).copy(alpha = 0.35f), shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Column(
+            modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = notice.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = c.ink,
+                fontWeight = FontWeight.SemiBold,
+            )
+            notice.lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = c.ink) }
+        }
+        notice.manageSubscriptionUrl?.let { url ->
+            TextButton(
+                onClick = {
+                    try {
+                        uriHandler.openUri(url)
+                    } catch (_: IllegalArgumentException) {
+                        Toast.makeText(context, "No browser found to open this page.", Toast.LENGTH_LONG).show()
+                    }
+                },
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                Text("Manage subscriptions", color = c.accentInk)
             }
         }
     }

@@ -298,6 +298,41 @@ class SettingsStore(private val context: Context) {
         context.piksDataStore.edit { it[KEY_LAST_ACCOUNT_KEY] = accountKey }
     }
 
+    /** The account whose deletion was sent to the server without an answer yet, or blank. */
+    suspend fun getPendingAccountDeletion(): String =
+        context.piksDataStore.data.map { it[KEY_PENDING_ACCOUNT_DELETION].orEmpty() }.first()
+
+    suspend fun setPendingAccountDeletion(accountKey: String?) {
+        context.piksDataStore.edit { prefs ->
+            if (accountKey.isNullOrBlank()) {
+                prefs.remove(KEY_PENDING_ACCOUNT_DELETION)
+            } else {
+                prefs[KEY_PENDING_ACCOUNT_DELETION] = accountKey
+            }
+        }
+    }
+
+    /** Everything a deleted account leaves in the settings. Choices that belong to the phone stay, such as the theme. */
+    suspend fun forgetLastAccount() {
+        context.piksDataStore.edit { prefs ->
+            val accountKey = normalizeAccountKey(prefs[KEY_LAST_ACCOUNT_KEY].orEmpty())
+            val onboarded = prefs[KEY_ONBOARDED_ACCOUNTS].orEmpty().split("\n")
+                .filter { it.isNotBlank() && normalizeAccountKey(it) != accountKey }
+            prefs[KEY_ONBOARDED_ACCOUNTS] = onboarded.joinToString("\n")
+            prefs[KEY_AUTO_BACKUP_ENABLED] = false
+            prefs[KEY_BACKUP_ALWAYS_ON_MONITOR] = false
+            prefs.remove(KEY_BACKUP_ALBUM_ID)
+            prefs.remove(KEY_LAST_SCAN_MS)
+            prefs.remove(KEY_LAST_ACCOUNT_KEY)
+            prefs.remove(KEY_CACHED_USER_PROFILE_JSON)
+            prefs.remove(KEY_CACHED_USER_PROFILE_SERVER)
+            prefs.remove(KEY_RECENT_SEARCHES)
+            prefs.remove(KEY_RECENT_TAGS)
+            prefs.remove(KEY_SMART_SEARCH_LAST_SYNC)
+            prefs.remove(KEY_PENDING_ACCOUNT_DELETION)
+        }
+    }
+
     suspend fun saveCachedUserProfile(profile: UserProfile?, serverUrl: String) {
         val normalized = normalizeServerUrl(serverUrl)
         context.piksDataStore.edit { prefs ->
@@ -520,6 +555,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_CACHED_USER_PROFILE_JSON = stringPreferencesKey("cached_user_profile_json")
         private val KEY_CACHED_USER_PROFILE_SERVER = stringPreferencesKey("cached_user_profile_server")
         private val KEY_ONBOARDED_ACCOUNTS = stringPreferencesKey("onboarded_accounts")
+        private val KEY_PENDING_ACCOUNT_DELETION = stringPreferencesKey("pending_account_deletion")
 
         private val profileJson = Json {
             ignoreUnknownKeys = true

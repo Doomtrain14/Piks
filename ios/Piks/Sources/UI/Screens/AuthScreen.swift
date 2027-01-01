@@ -120,6 +120,11 @@ public struct AuthScreen: View {
 
                         Spacer().frame(height: 24)
 
+                        if let notice = vm.signInNotice {
+                            SignInNoticeCard(notice: notice)
+                                .padding(.bottom, 14)
+                        }
+
                         PiksCard {
                             VStack(alignment: .leading, spacing: 14) {
                                 // Piks Cloud vs Self-Host selector (cloud URL is never shown anywhere)
@@ -582,7 +587,7 @@ public struct AuthScreen: View {
         }
     }
 
-    private static func randomURLSafeNonce(byteCount: Int = 32) -> String {
+    static func randomURLSafeNonce(byteCount: Int = 32) -> String {
         var bytes = [UInt8](repeating: 0, count: byteCount)
         _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
         return Data(bytes).base64EncodedString()
@@ -591,7 +596,7 @@ public struct AuthScreen: View {
             .replacingOccurrences(of: "=", with: "")
     }
 
-    private static func sha256Hex(_ input: String) -> String {
+    static func sha256Hex(_ input: String) -> String {
         let digest = SHA256.hash(data: Data(input.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
@@ -619,5 +624,47 @@ public struct AuthScreen: View {
                 .font(.piks(11.5, weight: .medium))
                 .foregroundStyle(c.subtle)
         }
+    }
+}
+
+private struct SignInNoticeCard: View {
+    @Environment(\.piksColors) private var c
+    @Environment(\.openURL) private var openURL
+    let notice: PiksSignInNotice
+
+    private var tint: Color { notice.success ? c.success : c.warning }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(notice.title)
+                    .font(.piks(15, weight: .semibold))
+                ForEach(notice.lines, id: \.self) { line in
+                    Text(line)
+                        .font(.piks(13))
+                }
+            }
+            .foregroundStyle(c.ink)
+            .accessibilityElement(children: .combine)
+            if let url = notice.manageSubscriptionUrl.flatMap({ URL(string: $0) }) {
+                Button {
+                    openURL(url)
+                } label: {
+                    Text("Manage subscriptions")
+                        .font(.piks(14, weight: .semibold))
+                        .foregroundStyle(c.accentInk)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(notice.success ? c.successSoft : c.warningSoft)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(tint.opacity(0.35), lineWidth: 1))
+        .onAppear { UIAccessibility.post(notification: .announcement, argument: notice.title) }
     }
 }

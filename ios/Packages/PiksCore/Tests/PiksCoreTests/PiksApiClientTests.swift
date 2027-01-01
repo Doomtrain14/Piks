@@ -178,6 +178,94 @@ final class PiksApiClientTests: XCTestCase {
         XCTAssertEqual(capturedBodies[1]["action"] as? String, "trash")
     }
 
+    func testDeleteAccountSendsTheWordAndExactlyOneProof() async throws {
+        let (client, _) = makeClient()
+        var requests: [String] = []
+        var bodies: [[String: String]] = []
+        MockURLProtocol.handler = { req in
+            requests.append("\(req.httpMethod ?? "") \(req.url!.path)")
+            var data = req.httpBody ?? Data()
+            if let stream = req.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while case let n = stream.read(&buf, maxLength: buf.count), n > 0 { data.append(buf, count: n) }
+            }
+            bodies.append((try? JSONDecoder().decode([String: String].self, from: data)) ?? [:])
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, Data(#"{"ok":true,"deletedMedia":3,"pendingFiles":1,"appleRevocation":"revoked"}"#.utf8))
+        }
+
+        let result = try await client.deleteAccount(confirmation: "DELETE", proof: .password("derived-key"))
+        XCTAssertEqual(
+            result,
+            AccountDeletionResult(ok: true, deletedMedia: 3, pendingFiles: 1, appleRevocation: "revoked")
+        )
+        _ = try await client.deleteAccount(
+            confirmation: "DELETE",
+            proof: .apple(idToken: "a", nonce: "n", authorizationCode: "c")
+        )
+        _ = try await client.deleteAccount(
+            confirmation: "DELETE",
+            proof: .apple(idToken: "a", nonce: "", authorizationCode: nil)
+        )
+        _ = try await client.deleteAccount(confirmation: "DELETE", proof: .google(idToken: "g"))
+
+        XCTAssertEqual(Set(requests), ["POST /api/auth/delete-account"])
+        XCTAssertEqual(bodies, [
+            ["confirmation": "DELETE", "password": "derived-key"],
+            ["confirmation": "DELETE", "appleIdToken": "a", "appleNonce": "n", "appleAuthorizationCode": "c"],
+            ["confirmation": "DELETE", "appleIdToken": "a"],
+            ["confirmation": "DELETE", "googleIdToken": "g"],
+        ])
+    }
+
+    func testAccountDeletionInfoAndCapabilityAreRead() async throws {
+        let (client, _) = makeClient()
+        var setupStatus = #"{"needsSetup":false,"allowRegistration":false,"supportsAccountDeletion":true}"#
+        MockURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if req.url!.path == "/api/auth/setup-status" { return (resp, Data(setupStatus.utf8)) }
+            XCTAssertEqual(req.url!.path, "/api/auth/delete-account")
+            XCTAssertEqual(req.httpMethod, "GET")
+            return (resp, Data(#"""
+            {"canDelete":true,"blockedReason":null,"confirmationText":"DELETE","reauthMethods":["apple","password"],
+             "mediaCount":3,"albumCount":2,"sharedAlbumCount":1,
+             "activeSubscription":{"provider":"apple","productId":"p","tier":"plus","status":"active",
+               "expiresAt":null,"autoRenew":true,"manageUrl":"https://apps.apple.com/account/subscriptions"}}
+            """#.utf8))
+        }
+
+        let info = try await client.getAccountDeletionInfo()
+        XCTAssertEqual(info.reauthMethods, ["apple", "password"])
+        XCTAssertEqual(info.sharedAlbumCount, 1)
+        XCTAssertEqual(info.activeSubscription?.manageUrl, "https://apps.apple.com/account/subscriptions")
+
+        let supported = try await client.getSetupStatus()
+        XCTAssertTrue(supported.supportsAccountDeletion)
+        setupStatus = #"{"needsSetup":false,"allowRegistration":false}"#
+        let older = try await client.getSetupStatus()
+        XCTAssertFalse(older.supportsAccountDeletion)
+    }
+
+    func testTheRateLimitShowsHowLongToWait() async throws {
+        let (client, _) = makeClient()
+        MockURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!
+            return (resp, Data(#"""
+            {"statusCode":429,"code":"RATE_LIMITED","error":"Too Many Requests",
+             "message":"Too many attempts. Try again in 15 minutes."}
+            """#.utf8))
+        }
+        do {
+            _ = try await client.deleteAccount(confirmation: "DELETE", proof: .password("x"))
+            XCTFail("Expected an error")
+        } catch let error as ApiException {
+            XCTAssertEqual(error.code, "RATE_LIMITED")
+            XCTAssertEqual(error.message, "Too many attempts. Try again in 15 minutes.")
+        }
+    }
+
     func testDownloadFileWithProgressDirectStreamsToDiskAndFallsBack() async throws {
         let (client, _) = makeClient()
         let payload = Data((0..<128_000).map { UInt8($0 & 0xFF) })

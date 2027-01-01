@@ -58,15 +58,7 @@ fun PiksDeleteForeverDialog(
     onDismiss: () -> Unit,
 ) {
     val c = PiksThemeColors.current
-    val clipboard = LocalClipboardManager.current
     var input by remember { mutableStateOf("") }
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(2_000)
-            copied = false
-        }
-    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -84,55 +76,7 @@ fun PiksDeleteForeverDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(message, style = MaterialTheme.typography.bodyMedium)
-                Text("To confirm, type or paste this word:", style = MaterialTheme.typography.bodyMedium)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(c.surfaceSubtle)
-                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
-                        .padding(start = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = PiksPermanentDeletion.WORD,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        color = c.ink,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(PiksPermanentDeletion.WORD))
-                            copied = true
-                        },
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                            contentDescription = null,
-                            tint = if (copied) c.success else c.accent,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = if (copied) "Copied" else "Copy",
-                            color = if (copied) c.success else c.accent,
-                            maxLines = 1,
-                            modifier = Modifier.padding(start = 6.dp),
-                        )
-                    }
-                }
-                PiksTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = "Type ${PiksPermanentDeletion.WORD}",
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Done,
-                    ),
-                )
+                PiksTypedConfirmation(word = PiksPermanentDeletion.WORD, input = input, onInputChange = { input = it })
             }
         },
         confirmButton = {
@@ -147,4 +91,80 @@ fun PiksDeleteForeverDialog(
             TextButton(onClick = onDismiss) { Text("Cancel", color = c.muted) }
         },
     )
+}
+
+/** A word with a copy button, and the field to type or paste it into. */
+@Composable
+fun PiksTypedConfirmation(
+    word: String,
+    input: String,
+    onInputChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val c = PiksThemeColors.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(2_000)
+            copied = false
+        }
+    }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("To confirm, type or paste this word:", style = MaterialTheme.typography.bodyMedium, color = c.muted)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(c.surfaceSubtle)
+                .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                .padding(start = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = word,
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                color = c.ink,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(word))
+                    copied = true
+                },
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                    contentDescription = null,
+                    tint = if (copied) c.success else c.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = if (copied) "Copied" else "Copy",
+                    color = if (copied) c.success else c.accent,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
+        }
+        PiksTextField(
+            value = input,
+            onValueChange = onInputChange,
+            placeholder = "Type $word",
+            enabled = enabled,
+            keyboardOptions = KeyboardOptions(
+                capitalization = if (word == word.uppercase()) {
+                    KeyboardCapitalization.Characters
+                } else {
+                    KeyboardCapitalization.None
+                },
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Done,
+            ),
+        )
+    }
 }

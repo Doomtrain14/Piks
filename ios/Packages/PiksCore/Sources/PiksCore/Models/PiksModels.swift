@@ -1574,6 +1574,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
     public let freeQuotaBytes: Int64
     public let defaultUserQuotaBytes: Int64
     public let requireEncryption: Bool
+    public let supportsAccountDeletion: Bool
     public let plans: [CloudSubscriptionPlan]
 
     public var effectiveFreeQuotaBytes: Int64 {
@@ -1610,7 +1611,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case needsSetup, allowRegistration, cloudMode, oauthProviders, appleServiceId, googleClientId, googleIosClientId, freeQuotaBytes, defaultUserQuotaBytes, requireEncryption, plans
+        case needsSetup, allowRegistration, cloudMode, oauthProviders, appleServiceId, googleClientId, googleIosClientId, freeQuotaBytes, defaultUserQuotaBytes, requireEncryption, supportsAccountDeletion, plans
     }
 
     public init(
@@ -1624,6 +1625,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         freeQuotaBytes: Int64 = 0,
         defaultUserQuotaBytes: Int64 = 0,
         requireEncryption: Bool = true,
+        supportsAccountDeletion: Bool = false,
         plans: [CloudSubscriptionPlan] = []
     ) {
         self.needsSetup = needsSetup
@@ -1636,6 +1638,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         self.freeQuotaBytes = freeQuotaBytes
         self.defaultUserQuotaBytes = defaultUserQuotaBytes
         self.requireEncryption = requireEncryption
+        self.supportsAccountDeletion = supportsAccountDeletion
         self.plans = plans
     }
 
@@ -1651,6 +1654,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         freeQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .freeQuotaBytes) ?? 0
         defaultUserQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .defaultUserQuotaBytes) ?? 0
         requireEncryption = try c.decodeIfPresent(Bool.self, forKey: .requireEncryption) ?? true
+        supportsAccountDeletion = try c.decodeIfPresent(Bool.self, forKey: .supportsAccountDeletion) ?? false
         plans = try c.decodeIfPresent([CloudSubscriptionPlan].self, forKey: .plans) ?? []
     }
 }
@@ -1885,6 +1889,7 @@ public struct AdminSettingsResponse: Codable, Sendable { public let settings: Sy
 
 public struct ApiErrorBody: Codable, Sendable {
     public let error: String?
+    public let message: String?
     public let code: String?
     public let expectedOffset: Int64?
 }
