@@ -146,6 +146,7 @@ fun ShareAlbumSheet(
     var loading by remember(album.id) { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var confirmRotate by remember { mutableStateOf(false) }
+    var linkPendingDelete by remember { mutableStateOf<AlbumPublicLink?>(null) }
     var showEncHint by remember { mutableStateOf(false) }
 
     // Invite-by-username state
@@ -1004,20 +1005,12 @@ fun ShareAlbumSheet(
                             }
                             IconButton(
                                 enabled = !busy,
-                                onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        runCatching { onDeletePublicLink(album.id, link.id) }
-                                            .onSuccess { details = it }
-                                            .onFailure { onShowToast(it.message ?: "Failed to revoke") }
-                                        busy = false
-                                    }
-                                },
+                                onClick = { linkPendingDelete = link },
                                 modifier = Modifier.size(34.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Revoke link",
+                                    contentDescription = "Delete link",
                                     tint = c.danger,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -1027,6 +1020,27 @@ fun ShareAlbumSheet(
                 }
             }
         }
+    }
+
+    linkPendingDelete?.let { target ->
+        val linkLabelText = target.label.trim().ifBlank { null }?.let { "\"$it\"" } ?: "this public link"
+        PiksConfirmDialog(
+            title = "Delete public link?",
+            description = "Anyone with $linkLabelText will immediately lose access to this album. This cannot be undone.",
+            confirmLabel = "Delete link",
+            danger = true,
+            onConfirm = {
+                linkPendingDelete = null
+                scope.launch {
+                    busy = true
+                    runCatching { onDeletePublicLink(album.id, target.id) }
+                        .onSuccess { details = it }
+                        .onFailure { onShowToast(it.message ?: "Failed to delete link") }
+                    busy = false
+                }
+            },
+            onDismiss = { linkPendingDelete = null },
+        )
     }
 
     if (confirmRotate) {

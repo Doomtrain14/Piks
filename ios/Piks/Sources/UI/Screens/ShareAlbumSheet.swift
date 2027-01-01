@@ -38,6 +38,7 @@ public struct ShareAlbumSheet: View {
     @State private var linkIncludeEncrypted = true
     @State private var latestCreatedUrl: String? = nil
     @State private var showRotateKeyConfirm = false
+    @State private var linkPendingRevoke: AlbumPublicLink? = nil
     @State private var e2eeInfoExpanded = false
     @State private var didAutoSync = false
 
@@ -283,12 +284,12 @@ public struct ShareAlbumSheet: View {
 
                                         Button(role: .destructive) {
                                             PiksHaptics.tap()
-                                            Task { await revokePublicLink(link.id) }
+                                            linkPendingRevoke = link
                                         } label: {
                                             Image(systemName: "trash")
                                         }
                                         .buttonStyle(.borderless)
-                                        .accessibilityLabel("Revoke link")
+                                        .accessibilityLabel("Delete link")
                                     }
                                 }
                             }
@@ -308,6 +309,25 @@ public struct ShareAlbumSheet: View {
                 linkIncludeEncrypted = encryptionRequired
                 await reloadShares()
                 await autoSyncPendingKeysIfNeeded()
+            }
+            .alert(
+                "Delete public link?",
+                isPresented: Binding(
+                    get: { linkPendingRevoke != nil },
+                    set: { if !$0 { linkPendingRevoke = nil } }
+                ),
+                presenting: linkPendingRevoke
+            ) { target in
+                Button("Cancel", role: .cancel) { linkPendingRevoke = nil }
+                Button("Delete link", role: .destructive) {
+                    linkPendingRevoke = nil
+                    Task { await revokePublicLink(target.id) }
+                }
+            } message: { target in
+                let labelText = target.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "this public link"
+                    : "\"\(target.label.trimmingCharacters(in: .whitespacesAndNewlines))\""
+                Text("Anyone with \(labelText) will immediately lose access to this album. This cannot be undone.")
             }
             .alert("Rotate Album Share Key?", isPresented: $showRotateKeyConfirm) {
                 Button("Cancel", role: .cancel) {}

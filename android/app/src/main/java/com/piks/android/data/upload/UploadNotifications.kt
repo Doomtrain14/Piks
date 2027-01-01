@@ -15,6 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.ForegroundInfo
 import com.piks.android.PiksActivity
+import com.piks.android.R
 import com.piks.android.data.PiksAlbumSharing
 import com.piks.android.data.api.AlbumActivityNotification
 import com.piks.android.data.api.AlbumInvitation
@@ -37,6 +38,7 @@ object UploadNotifications {
     const val NOTIFICATION_ID_INVITATION = 4208
     const val NOTIFICATION_ID_JOINED = 4209
     const val NOTIFICATION_ID_CHAT_BASE = 4300
+    private const val NOTIFICATION_ACCENT_COLOR = 0xFF3F7BF2.toInt()
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -112,7 +114,8 @@ object UploadNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(context, CHANNEL_LISTENER)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_piks)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle("Piks messages")
             .setContentText(
                 if (connected) "Connected · new messages arrive instantly" else "Connecting to your Piks server…",
@@ -139,7 +142,8 @@ object UploadNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(context, CHANNEL_MONITOR)
-            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setSmallIcon(R.drawable.ic_stat_piks)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle("Piks Instant Backup")
             .setContentText(subtitle)
             .setOngoing(true)
@@ -169,7 +173,8 @@ object UploadNotifications {
         )
 
         val notification: Notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setSmallIcon(R.drawable.ic_stat_piks)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setOngoing(true)
@@ -217,9 +222,8 @@ object UploadNotifications {
         }.joinToString(" · ")
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(
-                if (failed > 0) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_upload_done,
-            )
+            .setSmallIcon(R.drawable.ic_stat_piks)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setAutoCancel(true)
@@ -248,7 +252,8 @@ object UploadNotifications {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(R.drawable.ic_stat_piks)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle("Encrypted backup paused")
             .setContentText("Unlock your Piks Vault or enable background encrypted backup in Settings.")
             .setAutoCancel(true)
@@ -297,9 +302,8 @@ object UploadNotifications {
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS)
-            .setSmallIcon(
-                if (failed > 0) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_download_done,
-            )
+            .setSmallIcon(R.drawable.ic_stat_piks)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setAutoCancel(true)
@@ -488,7 +492,8 @@ object UploadNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_SOCIAL)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_piks)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().setBigContentTitle(title).bigText(text))
@@ -520,7 +525,8 @@ object UploadNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_SOCIAL)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_piks)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle("Piks")
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
@@ -570,7 +576,8 @@ object UploadNotifications {
         val body = messagePreview.ifBlank { "New message in shared album" }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_SOCIAL)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_piks)
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

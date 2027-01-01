@@ -15,8 +15,10 @@ import com.piks.android.data.db.PiksDatabase
 import com.piks.android.data.db.UploadTaskEntity
 import com.piks.android.data.db.UploadTaskStatus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -384,7 +386,7 @@ class UploadPipeline(
             } ?: throw IOException("Unable to open source stream for encryption")
             flushBatch()
 
-            val created = api.completeUpload(uploadId)
+            val created = withContext(NonCancellable) { api.completeUpload(uploadId) }
             return created.id
         } catch (e: Exception) {
             uploadId?.let { id ->
@@ -488,7 +490,7 @@ class UploadPipeline(
             }
         }
 
-        val created = api.completeUpload(uploadId)
+        val created = withContext(NonCancellable) { api.completeUpload(uploadId) }
         return created.id
     }
 
