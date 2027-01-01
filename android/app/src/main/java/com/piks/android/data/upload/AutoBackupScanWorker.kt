@@ -64,9 +64,6 @@ class AutoBackupScanWorker(
                 return Result.success()
             }
 
-            val backedUpById = container.database.backedUpMediaDao().getAllEntries()
-                .associateBy { it.mediaStoreId }
-
             // Use a fast incremental window for ContentUri / LiveObserver / foreground triggers
             // while periodic 15-min sweeps and manual Back Up Now perform full reconciliation.
             val minDateAddedSec = if (incrementalScan && !forceImmediate && settings.lastScanEpochMs > 0L) {
@@ -85,18 +82,9 @@ class AutoBackupScanWorker(
 
             val cachedUser = container.settingsStore.getCachedUserProfile(container.api.baseUrl())
             val effectiveEncrypt = (cachedUser?.requireEncryption ?: true) || settings.encryptAutoBackup
-            val toInsert = mutableListOf<UploadTaskEntity>()
             val now = System.currentTimeMillis()
-            for (entry in entries) {
-                val existing = backedUpById[entry.mediaStoreId]
-                if (existing != null &&
-                    existing.fileSize == entry.fileSize &&
-                    (existing.dateModifiedSec == 0L || existing.dateModifiedSec == entry.dateModifiedSec)
-                ) {
-                    continue
-                }
-                if (queueDao.isMediaStoreIdQueued(entry.mediaStoreId)) continue
-                toInsert += UploadTaskEntity(
+            val found = entries.map { entry ->
+                UploadTaskEntity(
                     uriString = entry.uri.toString(),
                     displayName = entry.displayName,
                     mimeType = entry.mimeType,
@@ -115,13 +103,10 @@ class AutoBackupScanWorker(
                 )
             }
 
-            if (toInsert.isNotEmpty()) {
-                queueDao.insertAll(toInsert)
-            }
-
+            val added = queueDao.enqueueMissing(found)
             container.settingsStore.setLastScanEpochMs(now)
 
-            if (toInsert.isNotEmpty() || queueDao.getRunnableTasks().isNotEmpty()) {
+            if (added > 0 || queueDao.getRunnableTasks().isNotEmpty()) {
                 container.uploadScheduler.wakeUploadWorkerIfIdle(
                     respectBackupConstraints = !forceImmediate,
                     forceImmediate = forceImmediate,

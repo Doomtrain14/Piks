@@ -3,16 +3,13 @@ package com.piks.android.data.upload
 import android.content.Context
 import android.os.SystemClock
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import com.piks.android.AppContainer
 import com.piks.android.PiksApplication
 import com.piks.android.data.db.UploadOrigin
 import com.piks.android.data.db.UploadTaskEntity
-import com.piks.android.data.db.UploadTaskStatus
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -37,14 +34,19 @@ class UploadQueueWorker(
 
     override suspend fun doWork(): Result {
         val container = (applicationContext as PiksApplication).container
-        val queueDao = container.database.uploadQueueDao()
-        val pipeline = container.uploadPipeline
-
         container.ensureServerUrlLoaded()
         if (!container.cookieJar.hasSessionCookie() || container.api.baseUrl().isBlank()) {
             return Result.success()
         }
 
+        // The watchdog has nothing to do while another worker uploads; one started for new uploads waits for its turn
+        return container.uploadQueueDrain.exclusively(waitForOther = !isWatchdog(inputData)) { uploadQueue(container) }
+            ?: Result.success()
+    }
+
+    private suspend fun uploadQueue(container: AppContainer): Result {
+        val queueDao = container.database.uploadQueueDao()
+        val pipeline = container.uploadPipeline
         val forceImmediate = inputData.getBoolean(KEY_FORCE_IMMEDIATE, false)
         val backupSettings = container.settingsStore.getBackupSettings()
 
@@ -133,74 +135,58 @@ class UploadQueueWorker(
             // Continue even if ForegroundInfo cannot be promoted on restricted OEMs / background start
         }
 
-        val workerCount = minOf(MAX_CONCURRENT_UPLOADS, maxOf(1, initialTasks.size))
-        coroutineScope {
-            val jobs = List(workerCount) {
-                launch(Dispatchers.IO) {
-                    while (!isStopped) {
-                        val claimed: UploadTaskEntity = stateMutex.withLock {
-                            val pending = queueDao.getRunnableTasks().filter(::isTaskAllowedNow)
-                            val next = pending.firstOrNull { it.id !in inFlightIds } ?: return@withLock null
-                            inFlightIds.add(next.id)
-                            activeProgress[next.id] = next.progress.coerceIn(0, 99)
-                            remainingUnclaimed = pending.count { it.id !in inFlightIds }
-                            next
-                        } ?: break
+        container.uploadQueueDrain.uploadAll(
+            slots = minOf(MAX_CONCURRENT_UPLOADS, initialTasks.size),
+            isStopped = { isStopped },
+            isAllowed = ::isTaskAllowedNow,
+        ) { claimed ->
+            stateMutex.withLock {
+                inFlightIds.add(claimed.id)
+                activeProgress[claimed.id] = claimed.progress.coerceIn(0, 99)
+                remainingUnclaimed = queueDao.getQueuedTasks().count(::isTaskAllowedNow)
+            }
 
-                        val outcome = pipeline.execute(claimed) { pct, stage ->
-                            stateMutex.withLock {
-                                activeProgress[claimed.id] = pct.coerceIn(0, 100)
-                            }
-                            publishForegroundProgress(stage, claimed.displayName, force = false)
+            val outcome = pipeline.execute(claimed) { pct, stage ->
+                stateMutex.withLock {
+                    activeProgress[claimed.id] = pct.coerceIn(0, 100)
+                }
+                publishForegroundProgress(stage, claimed.displayName, force = false)
+            }
+
+            var shouldRefreshLibrary = false
+            stateMutex.withLock {
+                inFlightIds.remove(claimed.id)
+                activeProgress.remove(claimed.id)
+                completedCount += 1
+
+                when (outcome) {
+                    is UploadOutcome.Uploaded -> {
+                        uploadedCount += 1
+                        if (uploadedCount % MAX_CONCURRENT_UPLOADS == 0) {
+                            shouldRefreshLibrary = true
                         }
-
-                        var shouldRefreshLibrary = false
-                        stateMutex.withLock {
-                            inFlightIds.remove(claimed.id)
-                            activeProgress.remove(claimed.id)
-                            completedCount += 1
-
-                            when (outcome) {
-                                is UploadOutcome.Uploaded -> {
-                                    uploadedCount += 1
-                                    if (uploadedCount % MAX_CONCURRENT_UPLOADS == 0) {
-                                        shouldRefreshLibrary = true
-                                    }
-                                }
-                                is UploadOutcome.Duplicate -> duplicateCount += 1
-                                is UploadOutcome.VaultLocked -> {
-                                    hadVaultLocked = true
-                                    // Mark remaining unclaimed encrypted queued tasks as paused so workers do not spin
-                                    queueDao.getRunnableTasks()
-                                        .filter { it.encrypt && it.id !in inFlightIds }
-                                        .forEach {
-                                            queueDao.updateProgress(
-                                                id = it.id,
-                                                status = UploadTaskStatus.PAUSED_VAULT_LOCKED,
-                                                progress = 0,
-                                                errorMessage = "Unlock Vault or enable background encrypted backup",
-                                            )
-                                        }
-                                }
-                                is UploadOutcome.RetryableError -> {
-                                    failedCount += 1
-                                    hadRetryableError = true
-                                }
-                                is UploadOutcome.PermanentError -> {
-                                    failedCount += 1
-                                }
-                            }
-                            remainingUnclaimed = queueDao.getRunnableTasks().count { it.id !in inFlightIds }
-                        }
-
-                        if (shouldRefreshLibrary) {
-                            container.notifyMediaLibraryChanged()
-                        }
-                        publishForegroundProgress("Synced", claimed.displayName, force = true)
+                    }
+                    is UploadOutcome.Duplicate -> duplicateCount += 1
+                    is UploadOutcome.VaultLocked -> {
+                        hadVaultLocked = true
+                        // Mark remaining unclaimed encrypted queued tasks as paused so workers do not spin
+                        queueDao.pauseQueuedEncrypted("Unlock Vault or enable background encrypted backup")
+                    }
+                    is UploadOutcome.RetryableError -> {
+                        failedCount += 1
+                        hadRetryableError = true
+                    }
+                    is UploadOutcome.PermanentError -> {
+                        failedCount += 1
                     }
                 }
+                remainingUnclaimed = queueDao.getQueuedTasks().size
             }
-            jobs.joinAll()
+
+            if (shouldRefreshLibrary) {
+                container.notifyMediaLibraryChanged()
+            }
+            publishForegroundProgress("Synced", claimed.displayName, force = true)
         }
 
         if (hadVaultLocked) {
@@ -235,5 +221,8 @@ class UploadQueueWorker(
         const val KEY_FORCE_IMMEDIATE = "force_immediate"
         const val MAX_CONCURRENT_UPLOADS = 4
         private const val NOTIFY_MIN_INTERVAL_MS = 450L
+
+        /** Only the watchdog has no input, also the one that an older version scheduled and that stays scheduled. */
+        fun isWatchdog(input: Data): Boolean = KEY_FORCE_IMMEDIATE !in input.keyValueMap
     }
 }

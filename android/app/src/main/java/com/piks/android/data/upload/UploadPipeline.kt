@@ -49,6 +49,7 @@ class UploadPipeline(
     // Bound memory/hardware codec pressure while multiple uploads run in parallel
     private val photoCompressionSemaphore = Semaphore(1)
     private val videoCompressionSemaphore = Semaphore(1)
+    private val sameContentLocks = SameContentLocks()
 
     suspend fun execute(
         task: UploadTaskEntity,
@@ -84,6 +85,7 @@ class UploadPipeline(
         }
 
         var compressedResult: CompressedMediaResult? = null
+        var releaseContent: (() -> Unit)? = null
         try {
             // Step 1: Hash & Duplicate Check on original source file
             queueDao.updateProgress(task.id, UploadTaskStatus.HASHING, 5)
@@ -98,6 +100,8 @@ class UploadPipeline(
                 rawSha256
             }
 
+            // The server only knows finished uploads, so wait for one of the same content before asking
+            releaseContent = sameContentLocks.acquire(contentHash)
             val duplicate = api.checkDuplicate(contentHash)
             if (duplicate != null) {
                 queueDao.updateProgress(
@@ -249,6 +253,7 @@ class UploadPipeline(
             )
             return UploadOutcome.PermanentError(msg)
         } finally {
+            releaseContent?.invoke()
             compressedResult?.file?.delete()
             bgKeys?.first?.fill(0)
             bgKeys?.second?.fill(0)

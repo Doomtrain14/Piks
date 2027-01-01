@@ -21,6 +21,7 @@ public final class UploadPipeline: @unchecked Sendable {
     private let vault: VaultManager
     private let db: PiksDatabase
     private let compressor = MediaCompressor()
+    private let sameContentLocks = SameContentLocks()
 
     public init(api: PiksApiClient, vault: VaultManager, db: PiksDatabase) {
         self.api = api
@@ -88,7 +89,9 @@ public final class UploadPipeline: @unchecked Sendable {
             }
             bgKeys = keys
         }
+        var releaseContent: (@Sendable () -> Void)? = nil
         defer {
+            releaseContent?()
             bgKeys?.masterKey.zeroOut()
             bgKeys?.dedupKey.zeroOut()
         }
@@ -106,6 +109,8 @@ public final class UploadPipeline: @unchecked Sendable {
                 contentHash = rawSha256
             }
 
+            // The server only knows finished uploads, so wait for one of the same content before asking
+            releaseContent = try await sameContentLocks.acquire(contentHash)
             if let dup = try await api.checkDuplicate(contentHash: contentHash) {
                 db.updateProgress(
                     id: task.id,
@@ -218,7 +223,8 @@ public final class UploadPipeline: @unchecked Sendable {
             cleanupCacheCopy(task)
             onProgress(100, "Uploaded")
             return .uploaded(mediaId: mediaId)
-        } catch is CancellationExceptionError {
+        } catch where Task.isCancelled {
+            // Background time ran out. The row keeps its state, and UploadQueueDrain puts it back in the queue
             return .retryableError("Cancelled")
         } catch let err as ApiException {
             let retryable = err.status == 0 || err.status == 408 || err.status == 429 || err.status >= 500
@@ -358,8 +364,12 @@ public final class UploadPipeline: @unchecked Sendable {
             }
         }
 
-        let item = try await api.completeUpload(uploadId: uploadId)
-        return item.id
+        return try await complete(uploadId)
+    }
+
+    /// Waits for the answer even when the upload is being stopped, because the server may store the photo anyway.
+    private func complete(_ uploadId: String) async throws -> String {
+        try await Task { [api] in try await api.completeUpload(uploadId: uploadId).id }.value
     }
 
     private func streamStandardChunks(
@@ -379,7 +389,7 @@ public final class UploadPipeline: @unchecked Sendable {
         if offset > 0 { try handle.seek(toOffset: UInt64(offset)) }
 
         while offset < actualSize {
-            if Task.isCancelled { throw CancellationExceptionError() }
+            if Task.isCancelled { throw CancellationError() }
             let toRead = Int(min(Int64(chunkSize), actualSize - offset))
             guard let buf = try handle.read(upToCount: toRead), !buf.isEmpty else { break }
             let chunkResp = try await sendChunk(
@@ -491,7 +501,7 @@ public final class UploadPipeline: @unchecked Sendable {
                 plaintextSize: actualSize,
                 fileKey: fileKey
             ) { segment in
-                if Task.isCancelled { throw CancellationExceptionError() }
+                if Task.isCancelled { throw CancellationError() }
                 pendingBuffer.append(segment)
                 if pendingBuffer.count >= batchTargetBytes {
                     let resp = try await self.sendChunk(
@@ -532,8 +542,7 @@ public final class UploadPipeline: @unchecked Sendable {
                 _ = try? await api.uploadEncryptedThumb(uploadId: uploadId, bytes: encThumb)
             }
 
-            let item = try await api.completeUpload(uploadId: uploadId)
-            return item.id
+            return try await complete(uploadId)
         } catch {
             // Encrypted sessions use a fresh per-attempt random FEK, so always abort incomplete server sessions cleanly
             try? await api.abortUpload(uploadId: uploadId)
@@ -597,5 +606,3 @@ public final class UploadPipeline: @unchecked Sendable {
         }
     }
 }
-
-private struct CancellationExceptionError: Error {}

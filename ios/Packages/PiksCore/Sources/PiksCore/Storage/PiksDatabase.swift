@@ -352,7 +352,8 @@ public final class PiksDatabase: @unchecked Sendable {
         return 0
     }
 
-    public func getRunnableTasks() -> [UploadTaskEntity] {
+    /// What nobody works on yet. Take one with `claimTask` before uploading it.
+    public func getQueuedTasks() -> [UploadTaskEntity] {
         lock.lock()
         defer { lock.unlock() }
         let sql = """
@@ -361,7 +362,7 @@ public final class PiksDatabase: @unchecked Sendable {
                serverUploadId, uploadedBytes, totalBytes, contentHash, errorMessage,
                retryCount, isLocalCacheCopy, createdAtMs, updatedAtMs
         FROM upload_queue
-        WHERE status IN ('QUEUED','HASHING','COMPRESSING','ENCRYPTING','UPLOADING')
+        WHERE status = 'QUEUED'
         ORDER BY CASE WHEN origin = 'MANUAL' OR origin = 'SHARE' THEN 0 ELSE 1 END, createdAtMs ASC;
         """
         var stmt: OpaquePointer?
@@ -375,8 +376,34 @@ public final class PiksDatabase: @unchecked Sendable {
         return out
     }
 
+    /// Takes a waiting row for one uploader; true when it worked. Rows of the same photo never run side by side: older
+    /// versions could queue a photo twice, and the second row only finds the first one on the server after it finished.
+    public func claimTask(id: Int64) -> Bool {
+        lock.lock()
+        let sql = """
+        UPDATE upload_queue SET status = 'HASHING', updatedAtMs = ?
+        WHERE id = ? AND status = 'QUEUED' AND NOT EXISTS (
+            SELECT 1 FROM upload_queue AS other
+            WHERE other.assetLocalId = upload_queue.assetLocalId AND other.id != upload_queue.id
+                AND other.status IN ('HASHING','COMPRESSING','ENCRYPTING','UPLOADING')
+        );
+        """
+        var stmt: OpaquePointer?
+        var claimed = false
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_int64(stmt, 1, Int64(Date().timeIntervalSince1970 * 1000))
+            sqlite3_bind_int64(stmt, 2, id)
+            claimed = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
+        }
+        lock.unlock()
+        if claimed { onChange?() }
+        return claimed
+    }
+
     /// Resets any tasks orphaned in mid-flight states (HASHING/COMPRESSING/ENCRYPTING/UPLOADING)
     /// back to QUEUED while preserving `serverUploadId` and `uploadedBytes` for exact byte-offset resumption.
+    /// Only safe while nobody uploads; `UploadQueueDrain` takes care of that.
     @discardableResult
     public func resetInterruptedTasksToQueued() -> Int {
         lock.lock()
@@ -388,17 +415,56 @@ public final class PiksDatabase: @unchecked Sendable {
         return changed
     }
 
-    public func isAssetQueued(_ assetLocalId: String) -> Bool {
+    /// Queues photos found on the device, except those already queued or backed up. Checking and inserting are one step,
+    /// because several scans can run at the same time. A new try takes the place of a failed one. Returns how many were
+    /// added.
+    @discardableResult
+    public func enqueueMissing(_ found: [UploadTaskEntity]) -> Int {
         lock.lock()
-        defer { lock.unlock() }
-        let sql = "SELECT 1 FROM upload_queue WHERE assetLocalId = ? AND status IN ('QUEUED','HASHING','COMPRESSING','ENCRYPTING','UPLOADING','PAUSED_VAULT_LOCKED') LIMIT 1;"
+        exec("BEGIN IMMEDIATE;")
+        var taken = assetIdsLocked("""
+        SELECT assetLocalId FROM upload_queue WHERE assetLocalId IS NOT NULL
+            AND status IN ('QUEUED','HASHING','COMPRESSING','ENCRYPTING','UPLOADING','PAUSED_VAULT_LOCKED')
+        UNION SELECT assetLocalId FROM backed_up_media;
+        """)
+        let failed = assetIdsLocked(
+            "SELECT assetLocalId FROM upload_queue WHERE assetLocalId IS NOT NULL AND origin = 'AUTO_BACKUP' AND status = 'FAILED';"
+        )
+        var added = 0
+        for task in found {
+            if let id = task.assetLocalId {
+                guard taken.insert(id).inserted else { continue }
+                if failed.contains(id) { deleteFailedAutoBackupLocked(assetLocalId: id) }
+            }
+            _ = insertTaskLocked(task)
+            added += 1
+        }
+        exec("COMMIT;")
+        lock.unlock()
+        if added > 0 { onChange?() }
+        return added
+    }
+
+    private func assetIdsLocked(_ sql: String) -> Set<String> {
+        var out = Set<String>()
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let id = colText(stmt!, 0) { out.insert(id) }
+            }
+        }
+        return out
+    }
+
+    private func deleteFailedAutoBackupLocked(assetLocalId: String) {
+        let sql = "DELETE FROM upload_queue WHERE assetLocalId = ? AND origin = 'AUTO_BACKUP' AND status = 'FAILED';"
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
             defer { sqlite3_finalize(stmt) }
             bindText(stmt, 1, assetLocalId)
-            return sqlite3_step(stmt) == SQLITE_ROW
+            sqlite3_step(stmt)
         }
-        return false
     }
 
     /// Returns canonical local file paths referenced by any non-finished task in `upload_queue`
@@ -547,7 +613,7 @@ public final class PiksDatabase: @unchecked Sendable {
     public func retryTask(id: Int64) {
         lock.lock()
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let sql = "UPDATE upload_queue SET status = 'QUEUED', errorMessage = NULL, retryCount = retryCount + 1, updatedAtMs = ? WHERE id = ?;"
+        let sql = "UPDATE upload_queue SET status = 'QUEUED', errorMessage = NULL, retryCount = retryCount + 1, updatedAtMs = ? WHERE id = ? AND status NOT IN ('HASHING','COMPRESSING','ENCRYPTING','UPLOADING');"
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
             defer { sqlite3_finalize(stmt) }

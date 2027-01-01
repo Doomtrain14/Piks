@@ -4995,12 +4995,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             val queueDao = container.database.uploadQueueDao()
             val bk = backupSettings.value
             val now = System.currentTimeMillis()
-            val toInsert = mutableListOf<UploadTaskEntity>()
-            withContext(Dispatchers.IO) {
-                for (entry in entries) {
-                    if (entry.mediaStoreId in backedUpIds) continue
-                    if (queueDao.isMediaStoreIdQueued(entry.mediaStoreId)) continue
-                    toInsert += UploadTaskEntity(
+            val added = withContext(Dispatchers.IO) {
+                val missing = entries.filter { it.mediaStoreId !in backedUpIds }.map { entry ->
+                    UploadTaskEntity(
                         uriString = entry.uri.toString(),
                         displayName = entry.displayName,
                         mimeType = entry.mimeType,
@@ -5018,18 +5015,16 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         updatedAtMs = now,
                     )
                 }
-                if (toInsert.isNotEmpty()) {
-                    queueDao.insertAll(toInsert)
-                }
+                queueDao.enqueueMissing(missing)
             }
-            if (toInsert.isEmpty()) {
+            if (added == 0) {
                 showToast(if (label != null) "\"$label\" is already synced to Piks" else "Already synced to Piks")
             } else {
                 container.uploadScheduler.wakeUploadWorkerIfIdle(
                     respectBackupConstraints = false,
                     forceImmediate = true,
                 )
-                showToast("Syncing ${toInsert.size} item${if (toInsert.size == 1) "" else "s"} to Piks…")
+                showToast("Syncing $added item${if (added == 1) "" else "s"} to Piks…")
             }
         }
     }

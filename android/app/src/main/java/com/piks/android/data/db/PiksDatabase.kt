@@ -10,6 +10,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
@@ -91,7 +92,11 @@ data class BackedUpMediaEntity(
     val fileSize: Long,
     val dateModifiedSec: Long,
     val backedUpAtMs: Long = System.currentTimeMillis(),
-)
+) {
+    /** False once the photo was edited on the phone, which makes it worth backing up again. */
+    fun isSameFile(fileSize: Long, dateModifiedSec: Long): Boolean =
+        this.fileSize == fileSize && (this.dateModifiedSec == 0L || this.dateModifiedSec == dateModifiedSec)
+}
 
 @Entity(tableName = "backup_folders")
 data class BackupFolderEntity(
@@ -167,14 +172,87 @@ interface UploadQueueDao {
     @Query("SELECT * FROM upload_queue WHERE status IN ('QUEUED', 'HASHING', 'COMPRESSING', 'ENCRYPTING', 'UPLOADING') ORDER BY CASE WHEN origin = 'MANUAL' OR origin = 'SHARE' THEN 0 ELSE 1 END, createdAtMs ASC")
     suspend fun getRunnableTasks(): List<UploadTaskEntity>
 
+    /** Only what nobody works on yet, unlike [getRunnableTasks]. Take one with [claim] before uploading it. */
+    @Query("SELECT * FROM upload_queue WHERE status = 'QUEUED' ORDER BY CASE WHEN origin = 'MANUAL' OR origin = 'SHARE' THEN 0 ELSE 1 END, createdAtMs ASC")
+    suspend fun getQueuedTasks(): List<UploadTaskEntity>
+
+    /**
+     * Takes a waiting row for one uploader; 1 when it worked. Rows of the same photo never run side by side: older
+     * versions could queue a photo twice, and the second row only finds the first one on the server after it finished.
+     */
+    @Query(
+        """
+        UPDATE upload_queue
+        SET status = 'HASHING', updatedAtMs = :now
+        WHERE id = :id AND status = 'QUEUED' AND NOT EXISTS (
+            SELECT 1 FROM upload_queue AS other
+            WHERE other.mediaStoreId = upload_queue.mediaStoreId AND other.id != upload_queue.id
+                AND other.status IN ('HASHING', 'COMPRESSING', 'ENCRYPTING', 'UPLOADING')
+        )
+        """,
+    )
+    suspend fun claim(id: Long, now: Long = System.currentTimeMillis()): Int
+
+    /**
+     * Puts rows back that were being uploaded when the app was killed or the worker stopped. They keep their upload
+     * session, so they go on where they were. Only safe while nobody uploads; see UploadQueueDrain.
+     */
+    @Query("UPDATE upload_queue SET status = 'QUEUED', updatedAtMs = :now WHERE status IN ('HASHING', 'COMPRESSING', 'ENCRYPTING', 'UPLOADING')")
+    suspend fun requeueInterrupted(now: Long = System.currentTimeMillis()): Int
+
     @Query("SELECT * FROM upload_queue WHERE id = :id")
     suspend fun getById(id: Long): UploadTaskEntity?
 
-    @Query("SELECT EXISTS(SELECT 1 FROM upload_queue WHERE mediaStoreId = :mediaStoreId AND status IN ('QUEUED', 'HASHING', 'COMPRESSING', 'ENCRYPTING', 'UPLOADING', 'PAUSED_VAULT_LOCKED'))")
-    suspend fun isMediaStoreIdQueued(mediaStoreId: Long): Boolean
-
     @Query("SELECT DISTINCT mediaStoreId FROM upload_queue WHERE mediaStoreId IS NOT NULL AND status IN ('QUEUED', 'HASHING', 'COMPRESSING', 'ENCRYPTING', 'UPLOADING', 'PAUSED_VAULT_LOCKED')")
     fun observeActiveMediaStoreIds(): Flow<List<Long>>
+
+    @Query("SELECT DISTINCT mediaStoreId FROM upload_queue WHERE mediaStoreId IS NOT NULL AND status IN ('QUEUED', 'HASHING', 'COMPRESSING', 'ENCRYPTING', 'UPLOADING', 'PAUSED_VAULT_LOCKED')")
+    suspend fun getActiveMediaStoreIds(): List<Long>
+
+    @Query("SELECT * FROM backed_up_media")
+    suspend fun getBackedUpMedia(): List<BackedUpMediaEntity>
+
+    @Query("SELECT id FROM upload_queue WHERE mediaStoreId = :mediaStoreId AND origin = 'AUTO_BACKUP' AND status = 'FAILED'")
+    suspend fun getFailedAutoBackupIds(mediaStoreId: Long): List<Long>
+
+    /**
+     * Queues photos found on the phone, except those already queued or backed up. Checking and inserting are one step,
+     * because several scans can run at the same time. A new try takes the place of a failed one. Returns how many were
+     * added.
+     */
+    @Transaction
+    suspend fun enqueueMissing(found: List<UploadTaskEntity>): Int {
+        val taken = getActiveMediaStoreIds().toHashSet()
+        val backedUp = getBackedUpMedia().associateBy { it.mediaStoreId }
+        val missing = found.filter { task ->
+            val id = task.mediaStoreId ?: return@filter true
+            backedUp[id]?.isSameFile(task.fileSize, task.dateModifiedSec) != true && taken.add(id)
+        }
+        missing.mapNotNull { it.mediaStoreId }.flatMap { getFailedAutoBackupIds(it) }.forEach { deleteById(it) }
+        insertAll(missing)
+        return missing.size
+    }
+
+    @Query("DELETE FROM upload_queue WHERE mediaStoreId = :mediaStoreId AND origin = 'AUTO_BACKUP' AND status IN ('QUEUED', 'PAUSED_VAULT_LOCKED')")
+    suspend fun deleteWaitingAutoBackup(mediaStoreId: Long)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM upload_queue WHERE mediaStoreId = :mediaStoreId AND encrypt = :encrypt AND albumId IS :albumId AND status IN ('QUEUED', 'HASHING', 'COMPRESSING', 'ENCRYPTING', 'UPLOADING', 'PAUSED_VAULT_LOCKED'))")
+    suspend fun isAlreadyRequested(mediaStoreId: Long, encrypt: Boolean, albumId: String?): Boolean
+
+    /**
+     * Queues something the user picked. It takes the place of the same photo waiting for auto-backup, so the chosen
+     * album and encryption count. False when exactly this is already on its way.
+     */
+    @Transaction
+    suspend fun enqueuePicked(task: UploadTaskEntity): Boolean {
+        val id = task.mediaStoreId
+        if (id != null) {
+            deleteWaitingAutoBackup(id)
+            if (isAlreadyRequested(id, task.encrypt, task.albumId)) return false
+        }
+        insert(task)
+        return true
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(task: UploadTaskEntity): Long
@@ -208,10 +286,13 @@ interface UploadQueueDao {
         updatedAtMs: Long = System.currentTimeMillis(),
     )
 
+    @Query("UPDATE upload_queue SET status = 'PAUSED_VAULT_LOCKED', progress = 0, errorMessage = :message, updatedAtMs = :now WHERE status = 'QUEUED' AND encrypt = 1")
+    suspend fun pauseQueuedEncrypted(message: String, now: Long = System.currentTimeMillis())
+
     @Query("UPDATE upload_queue SET status = 'QUEUED', errorMessage = NULL, retryCount = retryCount + 1, updatedAtMs = :now WHERE status IN ('FAILED', 'PAUSED_VAULT_LOCKED')")
     suspend fun requeueFailedAndPaused(now: Long = System.currentTimeMillis()): Int
 
-    @Query("UPDATE upload_queue SET status = 'QUEUED', errorMessage = NULL, retryCount = retryCount + 1, updatedAtMs = :now WHERE id = :id")
+    @Query("UPDATE upload_queue SET status = 'QUEUED', errorMessage = NULL, retryCount = retryCount + 1, updatedAtMs = :now WHERE id = :id AND status NOT IN ('HASHING', 'COMPRESSING', 'ENCRYPTING', 'UPLOADING')")
     suspend fun retryTask(id: Long, now: Long = System.currentTimeMillis())
 
     @Query("UPDATE upload_queue SET status = 'QUEUED', errorMessage = NULL, updatedAtMs = :now WHERE status = 'PAUSED_VAULT_LOCKED'")

@@ -3712,12 +3712,8 @@ public final class PiksViewModel {
             guard let self else { return }
             await self.reconcileBackedUpMediaWithServer()
             let added = await Task.detached(priority: .userInitiated) { [container = self.container] () -> Int in
-                let backedUp = container.database.getAllBackedUpIds()
-                var newTasks: [UploadTaskEntity] = []
-                for asset in assets {
-                    if backedUp.contains(asset.localIdentifier) { continue }
-                    if container.database.isAssetQueued(asset.localIdentifier) { continue }
-                    newTasks.append(UploadTaskEntity(
+                let added = container.database.enqueueMissing(assets.map { asset in
+                    UploadTaskEntity(
                         uriString: "phasset://\(asset.localIdentifier)",
                         displayName: asset.displayName,
                         mimeType: asset.mimeType,
@@ -3729,13 +3725,12 @@ public final class PiksViewModel {
                         compress: cfg.shouldCompress(mediaType: asset.mediaType),
                         albumId: nil,
                         origin: UploadOrigin.manual
-                    ))
-                }
-                if !newTasks.isEmpty {
-                    container.database.insertTasks(newTasks)
+                    )
+                })
+                if added > 0 {
                     container.backupCoordinator.triggerQueueProcessing(force: true)
                 }
-                return newTasks.count
+                return added
             }.value
             self.refreshLocalDbSnapshots()
             if added == 0 {

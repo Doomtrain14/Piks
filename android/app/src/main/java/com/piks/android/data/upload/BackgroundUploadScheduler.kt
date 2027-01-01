@@ -118,7 +118,9 @@ class BackgroundUploadScheduler(
                 updatedAtMs = now,
             )
             // Insert each task as soon as it is staged so multi-video shares appear in the queue immediately
-            db.uploadQueueDao().insertAll(listOf(task))
+            if (!db.uploadQueueDao().enqueuePicked(task) && isLocalCopy) {
+                File(cacheDir, targetUriString.substringAfterLast('/')).delete()
+            }
             addedCount += 1
             if (!workerEnqueued) {
                 workerEnqueued = true
@@ -216,10 +218,12 @@ class BackgroundUploadScheduler(
 
     /**
      * Periodic 15-minute safety net so any upload worker killed by aggressive OEM battery killers
-     * automatically resumes draining queued items even when the app stays closed.
+     * automatically resumes draining queued items even when the app stays closed. It waits for the first 15 minutes,
+     * because it is scheduled together with a worker that starts right away.
      */
     fun scheduleQueueWatchdog() {
         val watchdog = PeriodicWorkRequestBuilder<UploadQueueWorker>(15, TimeUnit.MINUTES)
+            .setInitialDelay(15, TimeUnit.MINUTES)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)

@@ -20,6 +20,7 @@ import com.piks.android.data.upload.DeviceMediaScanner
 import com.piks.android.data.upload.LiveMediaObserver
 import com.piks.android.data.upload.LocalSpaceCleaner
 import com.piks.android.data.upload.UploadPipeline
+import com.piks.android.data.upload.UploadQueueDrain
 import com.piks.android.media.FaceClusteringEngine
 import com.piks.android.media.MediaDownloader
 import com.piks.android.media.MediaPrefetcher
@@ -161,6 +162,7 @@ class AppContainer(context: Context) {
     val mediaScanner = DeviceMediaScanner(appContext)
     val localSpaceCleaner = LocalSpaceCleaner(appContext, database)
     val uploadPipeline = UploadPipeline(appContext, api, vaultManager, database)
+    val uploadQueueDrain = UploadQueueDrain(database.uploadQueueDao())
     val uploadScheduler = BackgroundUploadScheduler(appContext, database, settingsStore)
     val liveMediaObserver = LiveMediaObserver(appContext, appScope) {
         if (cookieJar.hasSessionCookie()) {
