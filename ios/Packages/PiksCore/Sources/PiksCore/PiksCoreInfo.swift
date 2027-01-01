@@ -219,15 +219,19 @@ public enum PiksCoreInfo {
     public static let urlScheme = "piks"
     public static let fallbackCloudURL = "https://piks.doomtrain.org"
 
-    /// Configurable Piks Cloud endpoint (overridable via `PiksCloudURL` Info.plist / `PIKS_CLOUD_URL` build setting).
-    /// Never displayed anywhere in the app UI.
+    /// Piks Cloud endpoint, never displayed anywhere in the app UI. Debug builds can use a local test server instead,
+    /// through the `PIKS_CLOUD_URL` build setting; release builds ignore it.
     public static var defaultCloudURL: String {
+        #if DEBUG
         let raw = (Bundle.main.object(forInfoDictionaryKey: "PiksCloudURL") as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty || raw.contains("$(") {
             return fallbackCloudURL
         }
         return SettingsStore.normalizeServerUrl(raw)
+        #else
+        return fallbackCloudURL
+        #endif
     }
 
     public static func isCloudServerURL(_ raw: String) -> Bool {

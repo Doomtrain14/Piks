@@ -66,10 +66,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.piks.android.data.PiksSignInNotice
 import com.piks.android.data.api.SetupStatusResponse
+import com.piks.android.data.prefs.SelfHosting
 import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.ui.components.AnimatedPiksLogo
 import com.piks.android.ui.components.piksTopBarPadding
 import com.piks.android.ui.components.requestGoogleIdToken
+import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
@@ -114,12 +116,14 @@ fun AuthScreen(
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
+    var confirmPiksCloud by remember { mutableStateOf(false) }
 
     val activeServerUrl = if (hostingMode == "cloud") SettingsStore.defaultCloudUrl else customServerUrl.trim()
     val normalizedCustom = remember(customServerUrl) { SettingsStore.normalizeServerUrl(customServerUrl) }
     val activeNormalized = if (hostingMode == "cloud") SettingsStore.normalizeServerUrl(SettingsStore.defaultCloudUrl) else normalizedCustom
     val isCurrentServerChecked = serverConnected && lastCheckedServerUrl.isNotBlank() && lastCheckedServerUrl == activeNormalized
-    val activeSetupStatus = if (hostingMode == "cloud" || isCurrentServerChecked || (!SettingsStore.isCloudServerUrl(initialServerUrl) && initialServerUrl == normalizedCustom)) {
+    val isSavedServer = if (hostingMode == "cloud") initialIsCloud else !initialIsCloud && initialServerUrl == normalizedCustom
+    val activeSetupStatus = if (isCurrentServerChecked || isSavedServer) {
         setupStatus
     } else {
         null
@@ -147,7 +151,26 @@ fun AuthScreen(
     LaunchedEffect(hostingMode) {
         if (hostingMode == "cloud" && (!serverConnected || !SettingsStore.isCloudServerUrl(initialServerUrl))) {
             onConnectServer(SettingsStore.defaultCloudUrl)
+        } else if (hostingMode != "cloud" && !SelfHosting.OFFERED && !serverConnected) {
+            onConnectServer(customServerUrl)
         }
+    }
+
+    if (confirmPiksCloud) {
+        PiksConfirmDialog(
+            title = "Switch to Piks Cloud?",
+            description = "Piks Cloud needs its own account. This version of the app can't add other servers, so you won't " +
+                "be able to go back to ${SettingsStore.displayServerLabel(customServerUrl)} here. " +
+                "Your photos on that server stay there.",
+            confirmLabel = "Switch",
+            onConfirm = {
+                confirmPiksCloud = false
+                hostingMode = "cloud"
+                localError = null
+                onAuthError(null)
+            },
+            onDismiss = { confirmPiksCloud = false },
+        )
     }
 
     Box(
@@ -232,20 +255,30 @@ fun AuthScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         // Sanka-inspired Piks Cloud vs Self-Host selector (cloud URL is never shown)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PiksSegmentedBar(
-                                options = listOf("cloud" to "Piks Cloud", "self_host" to "Self-Host"),
-                                selected = hostingMode,
-                                onSelect = { next ->
-                                    hostingMode = next
-                                    localError = null
-                                    if (next == "cloud") {
-                                        onConnectServer(SettingsStore.defaultCloudUrl)
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            if (SelfHosting.OFFERED) {
+                                PiksSegmentedBar(
+                                    options = listOf("cloud" to "Piks Cloud", "self_host" to "Self-Host"),
+                                    selected = hostingMode,
+                                    onSelect = { next ->
+                                        hostingMode = next
+                                        localError = null
+                                        if (next == "cloud") {
+                                            onConnectServer(SettingsStore.defaultCloudUrl)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
 
-                            if (hostingMode == "cloud") {
+                            if (hostingMode != "cloud" && !SelfHosting.OFFERED) {
+                                OwnServerCard(
+                                    server = SettingsStore.displayServerLabel(customServerUrl),
+                                    connected = serverConnected,
+                                    connecting = serverConnecting,
+                                    onRetry = { onConnectServer(customServerUrl) },
+                                    onUsePiksCloud = { confirmPiksCloud = true },
+                                )
+                            } else if (hostingMode == "cloud") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -649,6 +682,52 @@ fun AuthScreen(
                 }
             }
         }
+    }
+}
+
+/** For people who already used their own server, while [SelfHosting] is off. */
+@Composable
+private fun OwnServerCard(
+    server: String,
+    connected: Boolean,
+    connecting: Boolean,
+    onRetry: () -> Unit,
+    onUsePiksCloud: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(c.surfaceSubtle)
+            .border(1.dp, c.border, RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = if (connected) Icons.Outlined.CheckCircle else Icons.Outlined.Dns,
+            contentDescription = null,
+            tint = if (connected) c.success else c.accent,
+            modifier = Modifier.size(16.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = server,
+                style = MaterialTheme.typography.labelMedium,
+                color = c.ink,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = if (connecting) "Connecting…" else "Your own Piks server",
+                style = MaterialTheme.typography.labelSmall,
+                color = c.muted,
+            )
+        }
+        if (!connected && !connecting) PiksSecondaryButton(text = "Retry", onClick = onRetry)
+    }
+    TextButton(onClick = onUsePiksCloud, contentPadding = PaddingValues(horizontal = 4.dp)) {
+        Text("Use Piks Cloud instead", color = c.accentInk)
     }
 }
 

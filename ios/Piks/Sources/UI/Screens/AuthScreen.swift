@@ -19,6 +19,7 @@ public struct AuthScreen: View {
     @State private var confirmPassword: String = ""
     @State private var localError: String? = nil
     @State private var appleNonce: String = ""
+    @State private var confirmPiksCloud = false
 
     private var activeServerUrl: String {
         hostingMode == "cloud"
@@ -41,11 +42,9 @@ public struct AuthScreen: View {
     }
 
     private var activeSetupStatus: SetupStatusResponse? {
-        if hostingMode == "cloud" || isCurrentServerChecked ||
-            (!PiksCoreInfo.isCloudServerURL(vm.serverUrl) && vm.serverUrl == normalizedCustomUrl) {
-            return vm.setupStatus
-        }
-        return nil
+        let savedIsCloud = PiksCoreInfo.isCloudServerURL(vm.serverUrl)
+        let isSavedServer = hostingMode == "cloud" ? savedIsCloud : !savedIsCloud && vm.serverUrl == normalizedCustomUrl
+        return isCurrentServerChecked || isSavedServer ? vm.setupStatus : nil
     }
 
     private var needsSetup: Bool {
@@ -129,21 +128,16 @@ public struct AuthScreen: View {
                             VStack(alignment: .leading, spacing: 14) {
                                 // Piks Cloud vs Self-Host selector (cloud URL is never shown anywhere)
                                 VStack(alignment: .leading, spacing: 8) {
-                                    PiksSegmentedBar(
-                                        options: [("cloud", "Piks Cloud"), ("self_host", "Self-Host")],
-                                        selected: hostingMode
-                                    ) { next in
-                                        PiksHaptics.tap()
-                                        hostingMode = next
-                                        localError = nil
-                                        vm.authError = nil
-                                        vm.serverError = nil
-                                        if next == "cloud" {
-                                            Task { await vm.connectServer(PiksCoreInfo.defaultCloudURL) }
-                                        }
+                                    if SelfHosting.isOffered {
+                                        PiksSegmentedBar(
+                                            options: [("cloud", "Piks Cloud"), ("self_host", "Self-Host")],
+                                            selected: hostingMode
+                                        ) { selectHosting($0) }
                                     }
 
-                                    if hostingMode == "cloud" {
+                                    if hostingMode != "cloud" && !SelfHosting.isOffered {
+                                        ownServerCard
+                                    } else if hostingMode == "cloud" {
                                         HStack(spacing: 10) {
                                             Image(systemName: vm.serverConnected ? "checkmark.circle.fill" : "icloud.fill")
                                                 .font(.piks(16, weight: .semibold))
@@ -537,12 +531,76 @@ public struct AuthScreen: View {
             } else {
                 hostingMode = "self_host"
                 customUrlInput = vm.serverUrl
+                if !SelfHosting.isOffered && !vm.serverConnected {
+                    Task { await vm.connectServer(vm.serverUrl) }
+                }
             }
             if needsSetup { mode = "register" }
         }
         .onChange(of: needsSetup) { _, needs in
             if needs { mode = "register" }
         }
+        .alert("Switch to Piks Cloud?", isPresented: $confirmPiksCloud) {
+            Button("Cancel", role: .cancel) {}
+            Button("Switch") { selectHosting("cloud") }
+        } message: {
+            Text("Piks Cloud needs its own account. This version of the app can't add other servers, so you won't be able to go back to \(PiksCoreInfo.displayServerLabel(for: customUrlInput)) here. Your photos on that server stay there.")
+        }
+    }
+
+    private func selectHosting(_ next: String) {
+        PiksHaptics.tap()
+        hostingMode = next
+        localError = nil
+        vm.authError = nil
+        vm.serverError = nil
+        if next == "cloud" {
+            Task { await vm.connectServer(PiksCoreInfo.defaultCloudURL) }
+        }
+    }
+
+    /// For people who already used their own server, while `SelfHosting` is off.
+    @ViewBuilder
+    private var ownServerCard: some View {
+        HStack(spacing: 10) {
+            Image(systemName: vm.serverConnected ? "checkmark.circle.fill" : "server.rack")
+                .font(.piks(16, weight: .semibold))
+                .foregroundStyle(vm.serverConnected ? c.success : c.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(PiksCoreInfo.displayServerLabel(for: customUrlInput))
+                    .font(.piks(12.5, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                Text(vm.serverConnecting ? "Connecting…" : "Your own Piks server")
+                    .font(.piks(11.5))
+                    .foregroundStyle(c.muted)
+            }
+            Spacer()
+            if !vm.serverConnected && !vm.serverConnecting {
+                Button("Retry") {
+                    PiksHaptics.tap()
+                    Task { await vm.connectServer(customUrlInput) }
+                }
+                .font(.piks(12, weight: .semibold))
+                .foregroundStyle(c.accent)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(c.surfaceSubtle)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+
+        Button {
+            PiksHaptics.tap()
+            confirmPiksCloud = true
+        } label: {
+            Text("Use Piks Cloud instead")
+                .font(.piks(13, weight: .semibold))
+                .foregroundStyle(c.accentInk)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var submitButtonTitle: String {

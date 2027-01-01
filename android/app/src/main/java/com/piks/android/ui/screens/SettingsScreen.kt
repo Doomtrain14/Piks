@@ -134,6 +134,7 @@ import com.piks.android.data.prefs.FaceGroupingStrictness
 import com.piks.android.data.prefs.GridAspect
 import com.piks.android.data.prefs.GridDensity
 import com.piks.android.data.prefs.GridSpacing
+import com.piks.android.data.prefs.SelfHosting
 import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.data.prefs.ThemeMode
 import com.piks.android.data.prefs.UploadQuality
@@ -1084,16 +1085,19 @@ fun SettingsScreen(
 
                 HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
             }
-            SettingsNavRow(
-                title = "Server",
-                subtitle = displayServer,
-                leading = {
-                    SettingsIconBadge(icon = Icons.Outlined.Dns, tint = c.accent, containerColor = c.accentSoft)
-                },
-                onClick = { showFolderDialog = true },
-            )
+            // On Piks Cloud there is only one server, so its details are for administrators
+            if (!isPiksCloud || user.isAdmin || SelfHosting.OFFERED) {
+                SettingsNavRow(
+                    title = "Server",
+                    subtitle = displayServer,
+                    leading = {
+                        SettingsIconBadge(icon = Icons.Outlined.Dns, tint = c.accent, containerColor = c.accentSoft)
+                    },
+                    onClick = { showFolderDialog = true },
+                )
 
-            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+                HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+            }
 
             SettingsNavRow(
                 title = "Run Setup Wizard Again",

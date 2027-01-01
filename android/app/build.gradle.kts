@@ -43,8 +43,9 @@ val hasReleaseKeystore = keystorePropsFile.exists() &&
 
 val computedVersionName = "$versionMajor.$versionMinor.$versionBuild"
 val computedVersionCode = maxOf(1, versionMajor * 100_000 + versionMinor * 1_000 + versionBuild)
-val piksCloudUrl = (project.findProperty("piksCloudUrl")?.toString()?.trim()?.ifEmpty { null }
-    ?: "https://piks.doomtrain.org").trimEnd('/')
+val piksCloudUrl = "https://piks.doomtrain.org"
+// Debug builds can use a local test server as Piks Cloud: -PpiksCloudUrl=http://10.0.2.2:8080. Release builds ignore it.
+val debugCloudUrl = (project.findProperty("piksCloudUrl")?.toString()?.trim()?.ifEmpty { null } ?: piksCloudUrl).trimEnd('/')
 
 android {
     namespace = "com.piks.android"
@@ -83,6 +84,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "PIKS_CLOUD_URL", "\"$debugCloudUrl\"")
+        }
         release {
             // Uses keystore.properties when present; falls back to debug keystore for local sideloading
             // while running full AOT non-debuggable Compose performance.

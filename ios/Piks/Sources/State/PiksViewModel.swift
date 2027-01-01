@@ -1623,7 +1623,7 @@ public final class PiksViewModel {
     // MARK: - Auth & Server Connection
 
     public func connectServer(_ rawUrl: String) async {
-        let normalized = SettingsStore.normalizeServerUrl(rawUrl)
+        let normalized = SelfHosting.signInServer(rawUrl, saved: serverUrl)
         guard !normalized.isEmpty else {
             serverConnected = false
             lastCheckedServerUrl = ""
@@ -1682,7 +1682,7 @@ public final class PiksViewModel {
         authSubmitting = true
         authError = nil
         defer { authSubmitting = false }
-        let targetUrl = SettingsStore.normalizeServerUrl(rawUrl ?? PiksCoreInfo.defaultCloudURL)
+        let targetUrl = SelfHosting.signInServer(rawUrl ?? PiksCoreInfo.defaultCloudURL, saved: serverUrl)
         guard !targetUrl.isEmpty else {
             authError = "Enter a valid server URL first."
             return
@@ -1721,7 +1721,7 @@ public final class PiksViewModel {
         authSubmitting = true
         authError = nil
         defer { authSubmitting = false }
-        let targetUrl = SettingsStore.normalizeServerUrl(rawUrl ?? PiksCoreInfo.defaultCloudURL)
+        let targetUrl = SelfHosting.signInServer(rawUrl ?? PiksCoreInfo.defaultCloudURL, saved: serverUrl)
         guard !targetUrl.isEmpty else {
             authError = "Unable to resolve Piks Cloud endpoint"
             return
@@ -1755,7 +1755,7 @@ public final class PiksViewModel {
         authError = nil
         defer { authSubmitting = false }
         if let rawUrl {
-            let normalized = SettingsStore.normalizeServerUrl(rawUrl)
+            let normalized = SelfHosting.signInServer(rawUrl, saved: serverUrl)
             guard !normalized.isEmpty else {
                 authError = "Enter your Piks server URL"
                 return
@@ -1861,7 +1861,7 @@ public final class PiksViewModel {
         authError = nil
         defer { authSubmitting = false }
         if let rawUrl {
-            let normalized = SettingsStore.normalizeServerUrl(rawUrl)
+            let normalized = SelfHosting.signInServer(rawUrl, saved: serverUrl)
             guard !normalized.isEmpty else {
                 authError = "Enter your Piks server URL"
                 return

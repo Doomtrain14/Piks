@@ -47,6 +47,7 @@ import com.piks.android.data.prefs.FaceGroupingStrictness
 import com.piks.android.data.prefs.GridAspect
 import com.piks.android.data.prefs.GridDensity
 import com.piks.android.data.prefs.GridSpacing
+import com.piks.android.data.prefs.SelfHosting
 import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.ThemeMode
@@ -731,7 +732,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     // --- Server & Auth ---
 
     fun checkServer(rawUrl: String) {
-        val normalized = SettingsStore.normalizeServerUrl(rawUrl)
+        val normalized = SelfHosting.signInServer(rawUrl, saved = _state.value.serverUrl)
         if (normalized.isBlank()) {
             _state.update {
                 it.copy(
@@ -807,7 +808,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun signInWithGoogle(rawUrl: String, idToken: String, displayName: String?) {
-        val normalized = SettingsStore.normalizeServerUrl(rawUrl)
+        val normalized = SelfHosting.signInServer(rawUrl, saved = _state.value.serverUrl)
         viewModelScope.launch {
             _state.update { it.copy(authSubmitting = true, authError = null, serverError = null) }
             try {
@@ -836,7 +837,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun login(rawUrl: String, username: String, password: String) {
-        val normalized = SettingsStore.normalizeServerUrl(rawUrl)
+        val normalized = SelfHosting.signInServer(rawUrl, saved = _state.value.serverUrl)
         viewModelScope.launch {
             _state.update { it.copy(authSubmitting = true, authError = null, serverError = null) }
             try {
@@ -964,7 +965,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun register(rawUrl: String, username: String, displayName: String, password: String) {
-        val normalized = SettingsStore.normalizeServerUrl(rawUrl)
+        val normalized = SelfHosting.signInServer(rawUrl, saved = _state.value.serverUrl)
         viewModelScope.launch {
             _state.update { it.copy(authSubmitting = true, authError = null, serverError = null) }
             try {

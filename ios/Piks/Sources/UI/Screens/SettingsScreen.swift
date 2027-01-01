@@ -806,15 +806,18 @@ public struct SettingsScreen: View {
                 cardDivider
             }
 
-            settingsNavRow(
-                icon: "server.rack",
-                title: "Server",
-                subtitle: PiksCoreInfo.displayServerLabel(for: vm.serverUrl)
-            ) {
-                showFolderStructureSheet = true
-            }
+            // On Piks Cloud there is only one server, so its details are for administrators
+            if !PiksCoreInfo.isCloudServerURL(vm.serverUrl) || vm.user?.isAdmin == true || SelfHosting.isOffered {
+                settingsNavRow(
+                    icon: "server.rack",
+                    title: "Server",
+                    subtitle: PiksCoreInfo.displayServerLabel(for: vm.serverUrl)
+                ) {
+                    showFolderStructureSheet = true
+                }
 
-            cardDivider
+                cardDivider
+            }
 
             settingsNavRow(
                 icon: "wand.and.stars",
