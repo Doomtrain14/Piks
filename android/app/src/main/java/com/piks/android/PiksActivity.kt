@@ -111,7 +111,7 @@ import com.piks.android.ui.theme.PiksTheme
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.viewmodel.PiksViewModel
 
-class MainActivity : FragmentActivity() {
+class PiksActivity : FragmentActivity() {
     private val viewModel: PiksViewModel by viewModels {
         PiksViewModel.Factory((application as PiksApplication).container)
     }
@@ -637,6 +637,8 @@ private fun PiksRootApp(
             user = user,
             avatarUrl = avatarUrl,
             imageLoader = viewModel.container.imageLoader,
+            serverUrl = state.serverUrl,
+            defaultFreeQuotaBytes = state.setupStatus?.effectiveFreeQuotaBytes() ?: 1_073_741_824L,
             section = state.section,
             albumCount = state.albums.size,
             trashCount = user.trashCount,
@@ -1163,6 +1165,7 @@ private fun PiksRootApp(
                             realtimeConnected = state.sseConnected,
                             onSetInstantMessages = viewModel::setInstantMessagesEnabled,
                             onSendTestNotification = viewModel::sendTestNotification,
+                            onShowToast = viewModel::showToast,
                             onLogout = viewModel::logout,
                         )
                     }

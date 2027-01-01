@@ -161,8 +161,11 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.piks.android.BuildConfig
 import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.PiksCloudPlan
+import com.piks.android.data.PiksCloudPlans
 import com.piks.android.data.api.EmptyTrashJobStatus
 import com.piks.android.data.api.UserProfile
+import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.viewmodel.BulkTransferProgress
 import com.piks.android.viewmodel.ToastBannerState
@@ -195,6 +198,8 @@ fun PiksAppShell(
     user: UserProfile,
     avatarUrl: String?,
     imageLoader: ImageLoader,
+    serverUrl: String,
+    defaultFreeQuotaBytes: Long = 1_073_741_824L,
     section: NavSection,
     albumCount: Int,
     trashCount: Int = 0,
@@ -238,6 +243,7 @@ fun PiksAppShell(
     val shellFocusManager = LocalFocusManager.current
     var searchFocused by remember { mutableStateOf(false) }
     var showProfileSheet by remember { mutableStateOf(false) }
+    var showCloudPlansSheet by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(section) {
@@ -585,8 +591,20 @@ fun PiksAppShell(
             user = user,
             avatarUrl = avatarUrl,
             imageLoader = imageLoader,
+            storageOffer = PiksCloudPlans.storageOffer(
+                tier = user.subscriptionTier,
+                isCloudServer = SettingsStore.isCloudServerUrl(serverUrl),
+                isAdmin = user.isAdmin,
+                quotaBytes = user.quotaBytes,
+                adminGrantedQuotaBytes = user.adminGrantedQuotaBytes,
+                defaultFreeQuotaBytes = defaultFreeQuotaBytes,
+            ),
             pendingUploadCount = pendingUploadCount,
             onDismiss = { showProfileSheet = false },
+            onOpenCloudPlans = {
+                showProfileSheet = false
+                showCloudPlansSheet = true
+            },
             onOpenUpload = {
                 showProfileSheet = false
                 onOpenUpload()
@@ -606,6 +624,14 @@ fun PiksAppShell(
         )
     }
 
+    if (showCloudPlansSheet) {
+        PiksCloudPlansSheet(
+            user = user,
+            defaultFreeQuotaBytes = defaultFreeQuotaBytes,
+            onDismiss = { showCloudPlansSheet = false },
+        )
+    }
+
     if (showSignOutConfirm) {
         PiksConfirmDialog(
             title = "Sign out of Piks?",
@@ -621,14 +647,16 @@ fun PiksAppShell(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun PiksProfileMenuSheet(
     user: UserProfile,
     avatarUrl: String?,
     imageLoader: ImageLoader,
+    storageOffer: PiksCloudPlan?,
     pendingUploadCount: Int,
     onDismiss: () -> Unit,
+    onOpenCloudPlans: () -> Unit,
     onOpenUpload: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAdmin: () -> Unit,
@@ -657,6 +685,7 @@ private fun PiksProfileMenuSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 20.dp),
@@ -690,12 +719,22 @@ private fun PiksProfileMenuSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        PiksUserAvatarCircle(
+                        val paidPlan = PiksCloudPlans.forTier(user.subscriptionTier)
+                        PiksPlanAvatar(
+                            plan = paidPlan,
                             displayName = user.displayName.ifBlank { user.username },
-                            avatarUrl = avatarUrl,
-                            imageLoader = imageLoader,
-                            size = 50.dp,
-                        )
+                            photoSize = 50.dp,
+                            showBadge = true,
+                            cutoutColor = c.surfaceRaised,
+                        ) {
+                            PiksUserAvatarCircle(
+                                displayName = user.displayName.ifBlank { user.username },
+                                avatarUrl = avatarUrl,
+                                imageLoader = imageLoader,
+                                size = 50.dp,
+                                showBorder = paidPlan == null,
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = user.displayName.ifBlank { user.username },
@@ -721,90 +760,98 @@ private fun PiksProfileMenuSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(c.surfaceSubtle.copy(alpha = 0.85f))
-                            .border(1.dp, c.border, RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .border(1.dp, c.border, RoundedCornerShape(12.dp)),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(Icons.Outlined.Storage, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
-                                Text("Storage", style = MaterialTheme.typography.labelLarge, color = c.ink)
-                            }
-                            Text(
-                                text = if (user.quotaBytes > 0L) {
-                                    "${FormatUtils.formatBytes(user.usedBytes)} / ${FormatUtils.formatBytes(user.quotaBytes)}"
-                                } else {
-                                    "${FormatUtils.formatBytes(user.usedBytes)} · Unlimited"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.ink,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-
-                        // Multi-segment Photos (blue accent) + Videos (violet) stacked progress bar
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(CircleShape)
-                                .background(c.border),
+                                .padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = if (storageOffer != null) 0.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (photoFrac > 0f) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .weight(photoFrac.coerceAtLeast(0.02f))
-                                        .background(c.accent),
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Storage, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                                    Text("Storage", style = MaterialTheme.typography.labelLarge, color = c.ink)
+                                }
+                                Text(
+                                    text = if (user.quotaBytes > 0L) {
+                                        "${FormatUtils.formatBytes(user.usedBytes)} / ${FormatUtils.formatBytes(user.quotaBytes)}"
+                                    } else {
+                                        "${FormatUtils.formatBytes(user.usedBytes)} · Unlimited"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.ink,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
-                            if (videoFrac > 0f) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .weight(videoFrac.coerceAtLeast(0.02f))
-                                        .background(Color(0xFF8B5CF6)),
-                                )
+
+                            // Multi-segment Photos (blue accent) + Videos (violet) stacked progress bar
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(CircleShape)
+                                    .background(c.border),
+                            ) {
+                                if (photoFrac > 0f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .weight(photoFrac.coerceAtLeast(0.02f))
+                                            .background(c.accent),
+                                    )
+                                }
+                                if (videoFrac > 0f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .weight(videoFrac.coerceAtLeast(0.02f))
+                                            .background(Color(0xFF8B5CF6)),
+                                    )
+                                }
+                                val rem = (1f - photoFrac - videoFrac).coerceAtLeast(0f)
+                                if (rem > 0.005f) {
+                                    Spacer(modifier = Modifier.weight(rem))
+                                }
                             }
-                            val rem = (1f - photoFrac - videoFrac).coerceAtLeast(0f)
-                            if (rem > 0.005f) {
-                                Spacer(modifier = Modifier.weight(rem))
+
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(c.accent))
+                                    Text(
+                                        text = "Photos ${FormatUtils.formatBytes(photoBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.muted,
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF8B5CF6)))
+                                    Text(
+                                        text = "Videos ${FormatUtils.formatBytes(videoBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.muted,
+                                    )
+                                }
                             }
                         }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(c.accent))
-                                Text(
-                                    text = "Photos ${FormatUtils.formatBytes(photoBytes)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.muted,
-                                )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF8B5CF6)))
-                                Text(
-                                    text = "Videos ${FormatUtils.formatBytes(videoBytes)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.muted,
-                                )
-                            }
+                        if (storageOffer != null) {
+                            PiksStorageOffer(plan = storageOffer, onClick = onOpenCloudPlans)
                         }
                     }
                 }
@@ -896,6 +943,7 @@ private fun PiksUserAvatarCircle(
     imageLoader: ImageLoader,
     size: Dp,
     modifier: Modifier = Modifier,
+    showBorder: Boolean = true,
 ) {
     val c = PiksThemeColors.current
     val initials = remember(displayName) {
@@ -911,7 +959,7 @@ private fun PiksUserAvatarCircle(
             .size(size)
             .clip(CircleShape)
             .background(c.accent)
-            .border(1.5.dp, c.borderStrong, CircleShape),
+            .then(if (showBorder) Modifier.border(1.5.dp, c.borderStrong, CircleShape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         if (!avatarUrl.isNullOrBlank()) {
@@ -986,7 +1034,7 @@ private fun PiksTopBar(
             .piksTopBarPadding(),
     ) {
         val activityAnchor: @Composable () -> Unit = {
-            // App icon beside search bar: loops splash-style animation during background activity
+            // Logo beside the search bar: its line keeps running during background activity
             Box {
                 if (hasActiveTask) {
                     UploadingPiksLogo(
@@ -1351,12 +1399,24 @@ private fun PiksTopBar(
                     .clickable(onClick = onOpenProfile),
                 contentAlignment = Alignment.Center,
             ) {
-                PiksUserAvatarCircle(
+                val paidPlan = PiksCloudPlans.forTier(user.subscriptionTier)
+                // A plan ring fills the same 38dp button, so the bar keeps its height
+                val photoSize = if (paidPlan != null) planAvatarPhotoSize(outerSize = 38.dp) else 34.dp
+                PiksPlanAvatar(
+                    plan = paidPlan,
                     displayName = user.displayName.ifBlank { user.username },
-                    avatarUrl = avatarUrl,
-                    imageLoader = imageLoader,
-                    size = 34.dp,
-                )
+                    photoSize = photoSize,
+                    showBadge = false,
+                    cutoutColor = c.surface,
+                ) {
+                    PiksUserAvatarCircle(
+                        displayName = user.displayName.ifBlank { user.username },
+                        avatarUrl = avatarUrl,
+                        imageLoader = imageLoader,
+                        size = photoSize,
+                        showBorder = paidPlan == null,
+                    )
+                }
                 if (pendingUploadCount > 0) {
                     Box(
                         modifier = Modifier

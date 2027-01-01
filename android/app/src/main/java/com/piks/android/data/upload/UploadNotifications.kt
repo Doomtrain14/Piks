@@ -14,7 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.ForegroundInfo
-import com.piks.android.MainActivity
+import com.piks.android.PiksActivity
 import com.piks.android.data.api.AlbumActivityNotification
 
 object UploadNotifications {
@@ -101,7 +101,7 @@ object UploadNotifications {
         val openIntent = PendingIntent.getActivity(
             context,
             6,
-            Intent(context, MainActivity::class.java).apply {
+            Intent(context, PiksActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -127,7 +127,7 @@ object UploadNotifications {
         val openIntent = PendingIntent.getActivity(
             context,
             3,
-            Intent(context, MainActivity::class.java).apply {
+            Intent(context, PiksActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra("open_upload_queue", true)
             },
@@ -156,7 +156,7 @@ object UploadNotifications {
         val openIntent = PendingIntent.getActivity(
             context,
             0,
-            Intent(context, MainActivity::class.java).apply {
+            Intent(context, PiksActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra("open_upload_queue", true)
             },
@@ -193,7 +193,7 @@ object UploadNotifications {
         val openIntent = PendingIntent.getActivity(
             context,
             1,
-            Intent(context, MainActivity::class.java).apply {
+            Intent(context, PiksActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra("open_upload_queue", true)
             },
@@ -235,7 +235,7 @@ object UploadNotifications {
         val openIntent = PendingIntent.getActivity(
             context,
             2,
-            Intent(context, MainActivity::class.java).apply {
+            Intent(context, PiksActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra("open_vault_unlock", true)
             },
@@ -270,7 +270,7 @@ object UploadNotifications {
         val openIntent = PendingIntent.getActivity(
             context,
             4,
-            Intent(context, MainActivity::class.java).apply {
+            Intent(context, PiksActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra("open_downloads_queue", true)
             },
@@ -427,7 +427,7 @@ object UploadNotifications {
         val openIntent = PendingIntent.getActivity(
             context,
             NOTIFICATION_ID_TEST,
-            Intent(context, MainActivity::class.java).apply {
+            Intent(context, PiksActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -472,7 +472,7 @@ object UploadNotifications {
         val openIntent = PendingIntent.getActivity(
             context,
             notifId,
-            Intent(context, MainActivity::class.java).apply {
+            Intent(context, PiksActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra("open_album_chat_id", albumId)
             },

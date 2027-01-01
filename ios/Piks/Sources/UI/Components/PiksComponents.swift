@@ -36,308 +36,6 @@ public enum PiksHaptics {
     }
 }
 
-// MARK: - 4-Blade Geometric Piks Shutter Logo (Static, Animated Activity & Android 3-Stage Splash Morph)
-
-public struct PiksShutterLogo: View {
-    public var size: CGFloat = 28
-    public var animating: Bool = false
-
-    public init(size: CGFloat = 28, animating: Bool = false) {
-        self.size = size
-        self.animating = animating
-    }
-
-    public var body: some View {
-        if animating {
-            UploadingPiksLogo(size: size)
-        } else {
-            StaticPiksLogo(size: size)
-        }
-    }
-}
-
-private struct StaticPiksLogo: View {
-    let size: CGFloat
-
-    var body: some View {
-        Canvas { ctx, canvasSize in
-            let s = min(canvasSize.width, canvasSize.height) / 512.0
-            let ox = (canvasSize.width - 512.0 * s) / 2.0
-            let oy = (canvasSize.height - 512.0 * s) / 2.0
-
-            func rect(_ x0: CGFloat, _ y0: CGFloat, _ x1: CGFloat, _ y1: CGFloat) -> CGRect {
-                CGRect(x: ox + x0 * s, y: oy + y0 * s, width: (x1 - x0) * s, height: (y1 - y0) * s)
-            }
-
-            let r = 24.0 * s
-            ctx.fill(Path(roundedRect: rect(40, 40, 316, 176), cornerRadius: r), with: .color(Color(hex: 0xEA4335)))
-            ctx.fill(Path(roundedRect: rect(336, 40, 472, 316), cornerRadius: r), with: .color(Color(hex: 0xFBBC04)))
-            ctx.fill(Path(roundedRect: rect(196, 336, 472, 472), cornerRadius: r), with: .color(Color(hex: 0x34A853)))
-            ctx.fill(Path(roundedRect: rect(40, 196, 176, 472), cornerRadius: r), with: .color(Color(hex: 0x448AFF)))
-        }
-        .frame(width: size, height: size)
-    }
-}
-
-/// Looping splash-inspired Piks mark shown beside the search bar while background tasks run (matches Android UploadingPiksLogo 1:1).
-public struct UploadingPiksLogo: View {
-    public var size: CGFloat = 28
-
-    public init(size: CGFloat = 28) {
-        self.size = size
-    }
-
-    public var body: some View {
-        TimelineView(.animation) { timeline in
-            let secs = timeline.date.timeIntervalSinceReferenceDate
-            let phase = (secs.truncatingRemainder(dividingBy: 2.2)) / 2.2
-            let morphT = min(1.0, max(0.0, (1.0 - cos(phase * 2.0 * .pi)) * 0.5))
-            let spinDeg = phase * 360.0
-
-            Canvas { ctx, canvasSize in
-                let s = min(canvasSize.width, canvasSize.height) / 512.0
-                let ox = (canvasSize.width - 512.0 * s) / 2.0
-                let oy = (canvasSize.height - 512.0 * s) / 2.0
-
-                func lerp(_ a: CGFloat, _ b: CGFloat, _ f: CGFloat) -> CGFloat { a + (b - a) * f }
-                let t = CGFloat(morphT)
-                let corner = lerp(24, 44, t) * s
-                let contractedLong: CGFloat = 216
-
-                func drawLoopBlade(
-                    _ color: Color,
-                    x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat,
-                    nudgeX: CGFloat, nudgeY: CGFloat
-                ) {
-                    let isHorizontal = w > h
-                    let bladeCx = x + w * 0.5
-                    let bladeCy = y + h * 0.5
-                    let cx = bladeCx + nudgeX * t
-                    let cy = bladeCy + nudgeY * t
-                    let cw = isHorizontal ? lerp(w, contractedLong, t) : w
-                    let ch = isHorizontal ? h : lerp(h, contractedLong, t)
-                    let r = CGRect(x: ox + (cx - cw * 0.5) * s, y: oy + (cy - ch * 0.5) * s, width: cw * s, height: ch * s)
-                    ctx.fill(Path(roundedRect: r, cornerRadius: corner), with: .color(color))
-                }
-
-                drawLoopBlade(Color(hex: 0xEA4335), x: 40, y: 40, w: 276, h: 136, nudgeX: 16, nudgeY: 14)
-                drawLoopBlade(Color(hex: 0xFBBC04), x: 336, y: 40, w: 136, h: 276, nudgeX: -14, nudgeY: 16)
-                drawLoopBlade(Color(hex: 0x34A853), x: 196, y: 336, w: 276, h: 136, nudgeX: -16, nudgeY: -14)
-                drawLoopBlade(Color(hex: 0x448AFF), x: 40, y: 196, w: 136, h: 276, nudgeX: 14, nudgeY: -16)
-            }
-            .frame(width: size, height: size)
-            .rotationEffect(.degrees(spinDeg))
-        }
-    }
-}
-
-/// Outro counterpart to AnimatedPiksLogo used on App Lock unlock (matches Android PiksLogoTransformOut 1:1).
-/// At rest renders the crisp 4-blade mark; when `transformingOut` becomes true, pulses briefly,
-/// then morphs the 4 blades back into 4 circular color dots orbiting (+120°) and expanding outward as they dissolve.
-public struct PiksLogoTransformOut: View {
-    public let transformingOut: Bool
-    public var size: CGFloat = 64
-
-    @State private var triggerDate: Date? = nil
-
-    public init(transformingOut: Bool, size: CGFloat = 64) {
-        self.transformingOut = transformingOut
-        self.size = size
-    }
-
-    public var body: some View {
-        Group {
-            if transformingOut, let start = triggerDate {
-                TimelineView(.animation) { timeline in
-                    let elapsed = max(0, timeline.date.timeIntervalSince(start))
-
-                    // Brief anticipation pulse (0 -> 95ms: 1.0 -> 1.12), then expand (95ms -> 535ms: 1.12 -> 1.32)
-                    let scale: Double = {
-                        if elapsed < 0.095 {
-                            return 1.0 + 0.12 * fastOutSlowIn(elapsed / 0.095)
-                        } else {
-                            let p = fastOutSlowIn(min(1, (elapsed - 0.095) / 0.44))
-                            return 1.12 + 0.20 * p
-                        }
-                    }()
-
-                    let morphT = elapsed < 0.095 ? 0.0 : fastOutSlowIn(min(1, (elapsed - 0.095) / 0.39))
-                    let spinDeg = elapsed < 0.095 ? 0.0 : 120.0 * fastOutSlowIn(min(1, (elapsed - 0.095) / 0.46))
-                    let spread = elapsed < 0.095 ? 0.0 : 155.0 * fastOutSlowIn(min(1, (elapsed - 0.095) / 0.45))
-                    let logoAlpha = elapsed < 0.295 ? 1.0 : (1.0 - fastOutSlowIn(min(1, (elapsed - 0.295) / 0.26)))
-
-                    Canvas { ctx, canvasSize in
-                        let s = min(canvasSize.width, canvasSize.height) / 512.0
-                        let ox = (canvasSize.width - 512.0 * s) / 2.0
-                        let oy = (canvasSize.height - 512.0 * s) / 2.0
-                        let t = CGFloat(morphT)
-                        let outOffset = CGFloat(spread)
-
-                        func lerp(_ a: CGFloat, _ b: CGFloat, _ f: CGFloat) -> CGFloat { a + (b - a) * f }
-                        let corner = lerp(24, 56, t) * s
-                        let dotShrink = min(1, max(0, (t - 0.35) / 0.65))
-                        let dotSize = lerp(112, 76, dotShrink)
-
-                        func drawUnmorphBlade(
-                            _ color: Color,
-                            startX: CGFloat, startY: CGFloat, startW: CGFloat, startH: CGFloat,
-                            dotCx: CGFloat, dotCy: CGFloat,
-                            dirX: CGFloat, dirY: CGFloat
-                        ) {
-                            let startCx = startX + startW * 0.5
-                            let startCy = startY + startH * 0.5
-                            let cx = lerp(startCx, dotCx, t) + dirX * outOffset
-                            let cy = lerp(startCy, dotCy, t) + dirY * outOffset
-                            let w = lerp(startW, dotSize, t)
-                            let h = lerp(startH, dotSize, t)
-                            let r = CGRect(
-                                x: ox + (cx - w * 0.5) * s,
-                                y: oy + (cy - h * 0.5) * s,
-                                width: w * s,
-                                height: h * s
-                            )
-                            ctx.fill(Path(roundedRect: r, cornerRadius: corner), with: .color(color))
-                        }
-
-                        drawUnmorphBlade(Color(hex: 0xEA4335), startX: 40, startY: 40, startW: 276, startH: 136, dotCx: 210, dotCy: 166, dirX: -0.45, dirY: -0.89)
-                        drawUnmorphBlade(Color(hex: 0xFBBC04), startX: 336, startY: 40, startW: 136, startH: 276, dotCx: 346, dotCy: 210, dirX: 0.89, dirY: -0.45)
-                        drawUnmorphBlade(Color(hex: 0x34A853), startX: 196, startY: 336, startW: 276, startH: 136, dotCx: 302, dotCy: 346, dirX: 0.45, dirY: 0.89)
-                        drawUnmorphBlade(Color(hex: 0x448AFF), startX: 40, startY: 196, startW: 136, startH: 276, dotCx: 166, dotCy: 302, dirX: -0.89, dirY: 0.45)
-                    }
-                    .frame(width: size, height: size)
-                    .opacity(logoAlpha)
-                    .scaleEffect(scale)
-                    .rotationEffect(.degrees(spinDeg))
-                }
-            } else {
-                StaticPiksLogo(size: size)
-            }
-        }
-        .onChange(of: transformingOut) { _, active in
-            triggerDate = active ? Date() : nil
-        }
-        .onAppear {
-            if transformingOut && triggerDate == nil {
-                triggerDate = Date()
-            }
-        }
-    }
-
-    private func fastOutSlowIn(_ x: Double) -> Double {
-        let clamped = min(1, max(0, x))
-        return clamped < 0.5
-            ? 4.0 * clamped * clamped * clamped
-            : 1.0 - pow(-2.0 * clamped + 2.0, 3.0) / 2.0
-    }
-}
-
-/// Exact 1:1 port of Android's 3-stage AnimatedPiksLogo (~1.35s geometric transformation):
-/// Stage 1 (0–300ms): Four circular viewfinder dots appear around the center.
-/// Stage 2 (240–1120ms): Dots orbit (-110° -> 0°) while morphing width, height, and corner radius into the 4 interlocking shutter blades.
-/// Stage 3 (1120–1360ms): Crisp spring settle lock-in + optional gentle continuous breathing pulse.
-public struct AnimatedPiksLogo: View {
-    public var size: CGFloat = 84
-    public var continuousPulse: Bool = true
-
-    @State private var startDate: Date = Date()
-
-    public init(size: CGFloat = 84, continuousPulse: Bool = true) {
-        self.size = size
-        self.continuousPulse = continuousPulse
-    }
-
-    public var body: some View {
-        TimelineView(.animation) { timeline in
-            let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
-
-            // Stage 1: Appear (0 -> 0.30s)
-            let appearT = fastOutSlowIn(min(1, elapsed / 0.30))
-
-            // Stage 2: Orbit & Dots-to-Blades Morph (0.24s -> 1.12s)
-            let spinT = fastOutSlowIn(min(1, max(0, (elapsed - 0.24) / 0.86)))
-            let morphT = fastOutSlowIn(min(1, max(0, (elapsed - 0.24) / 0.88)))
-            let spinDeg = -110.0 * (1.0 - spinT)
-
-            // Scale: 0.84 -> 1.04 (0 -> 0.42s), then crisp settle 1.04 -> 1.00 (1.12s -> 1.36s)
-            let baseScale: Double = {
-                if elapsed < 0.42 {
-                    let t = fastOutSlowIn(elapsed / 0.42)
-                    return 0.84 + 0.20 * t
-                } else if elapsed < 1.12 {
-                    return 1.04
-                } else if elapsed < 1.42 {
-                    let t = min(1, (elapsed - 1.12) / 0.30)
-                    // Slight spring overshoot settle matching Spring.DampingRatioMediumBouncy
-                    let settle = 1.0 - exp(-6.5 * t) * cos(9.0 * t)
-                    return 1.04 - 0.04 * settle
-                } else {
-                    return 1.0
-                }
-            }()
-
-            // Continuous gentle breathe (0.985 <-> 1.025, period 2.1s) after settle
-            let breatheScale: Double = {
-                guard continuousPulse && elapsed >= 1.36 else { return 1.0 }
-                let bPhase = (elapsed - 1.36) / 1.05
-                return 1.005 + 0.02 * sin(bPhase * .pi - .pi / 2.0)
-            }()
-
-            let finalScale = baseScale * breatheScale
-
-            Canvas { ctx, canvasSize in
-                let s = min(canvasSize.width, canvasSize.height) / 512.0
-                let ox = (canvasSize.width - 512.0 * s) / 2.0
-                let oy = (canvasSize.height - 512.0 * s) / 2.0
-                let t = CGFloat(morphT)
-
-                func lerp(_ a: CGFloat, _ b: CGFloat, _ f: CGFloat) -> CGFloat { a + (b - a) * f }
-                let corner = lerp(56, 24, t) * s
-                let dotSize: CGFloat = 112
-
-                func drawMorphBlade(
-                    _ color: Color,
-                    startCx: CGFloat, startCy: CGFloat,
-                    endX: CGFloat, endY: CGFloat, endW: CGFloat, endH: CGFloat
-                ) {
-                    let endCx = endX + endW * 0.5
-                    let endCy = endY + endH * 0.5
-                    let cx = lerp(startCx, endCx, t)
-                    let cy = lerp(startCy, endCy, t)
-                    let w = lerp(dotSize, endW, t)
-                    let h = lerp(dotSize, endH, t)
-                    let r = CGRect(
-                        x: ox + (cx - w * 0.5) * s,
-                        y: oy + (cy - h * 0.5) * s,
-                        width: w * s,
-                        height: h * s
-                    )
-                    ctx.fill(Path(roundedRect: r, cornerRadius: corner), with: .color(color))
-                }
-
-                drawMorphBlade(Color(hex: 0xEA4335), startCx: 210, startCy: 166, endX: 40, endY: 40, endW: 276, endH: 136)
-                drawMorphBlade(Color(hex: 0xFBBC04), startCx: 346, startCy: 210, endX: 336, endY: 40, endW: 136, endH: 276)
-                drawMorphBlade(Color(hex: 0x34A853), startCx: 302, startCy: 346, endX: 196, endY: 336, endW: 276, endH: 136)
-                drawMorphBlade(Color(hex: 0x448AFF), startCx: 166, startCy: 302, endX: 40, endY: 196, endW: 136, endH: 276)
-            }
-            .frame(width: size, height: size)
-            .opacity(appearT)
-            .scaleEffect(finalScale)
-            .rotationEffect(.degrees(spinDeg))
-        }
-        .onAppear {
-            startDate = Date()
-        }
-    }
-
-    private func fastOutSlowIn(_ x: Double) -> Double {
-        let clamped = min(1, max(0, x))
-        // Smooth cubic approximation of Material FastOutSlowInEasing
-        return clamped < 0.5
-            ? 4.0 * clamped * clamped * clamped
-            : 1.0 - pow(-2.0 * clamped + 2.0, 3.0) / 2.0
-    }
-}
-
 // MARK: - Uniform Compact 42pt Inputs & Big-Dot Password Field
 
 public struct PiksTextField: View {
@@ -718,6 +416,23 @@ public struct PiksCard<Content: View>: View {
     }
 }
 
+/// Small colored label such as "CURRENT" or "ADMIN".
+struct PiksStatusBadge: View {
+    let text: String
+    let fg: Color
+    let bg: Color
+
+    var body: some View {
+        Text(text)
+            .font(.piks(11.5, weight: .bold))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(bg)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+}
+
 // MARK: - Media Thumbnail & Avatar Views
 
 public struct PiksAvatarView: View {
@@ -728,6 +443,7 @@ public struct PiksAvatarView: View {
     let avatarVersion: String?
     let prefetcher: MediaPrefetcher
     var size: CGFloat = 36
+    var showsBorder: Bool = true
 
     @State private var image: UIImage?
 
@@ -748,7 +464,11 @@ public struct PiksAvatarView: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+        .overlay {
+            if showsBorder {
+                Circle().stroke(c.borderStrong, lineWidth: 1)
+            }
+        }
         .task(id: "\(userId)_\(avatarVersion ?? "")_\(hasAvatar)") {
             guard hasAvatar else { image = nil; return }
             image = await prefetcher.loadAvatar(userId: userId, version: avatarVersion)

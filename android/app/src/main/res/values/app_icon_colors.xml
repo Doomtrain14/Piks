@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher icon grounds. Keep in step with PiksAppIcons.kt. -->
+<resources>
+    <color name="app_icon_blue">#3F7BF2</color>
+    <color name="app_icon_blush">#E5628A</color>
+    <color name="app_icon_coral">#EA6130</color>
+    <color name="app_icon_crimson">#A5142F</color>
+    <color name="app_icon_violet">#7A55E0</color>
+    <color name="app_icon_green">#1E8757</color>
+    <color name="app_icon_amber">#CC7D00</color>
+    <color name="app_icon_ink">#1E2030</color>
+</resources>

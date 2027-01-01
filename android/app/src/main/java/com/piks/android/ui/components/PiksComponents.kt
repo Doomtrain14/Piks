@@ -1,7 +1,7 @@
 package com.piks.android.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,9 +41,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -58,53 +56,6 @@ val PiksControlHeight: Dp = 42.dp
 
 /** Exact password bullet matching iOS/Web's bold rounded dot mask. */
 private val PiksPasswordTransformation = PasswordVisualTransformation(mask = '\u25CF')
-
-/**
- * Flat Material Design 3 geometric rendering of the 4-blade Piks aperture mark.
- */
-@Composable
-fun PiksLogo(modifier: Modifier = Modifier.size(36.dp)) {
-    Canvas(modifier = modifier) {
-        val sx = size.width / 512f
-        val sy = size.height / 512f
-        val s = minOf(sx, sy)
-
-        fun pt(x: Float, y: Float) = Offset(x * s, y * s)
-        fun sz(w: Float, h: Float) = Size(w * s, h * s)
-
-        // Top blade: Flat Material Coral Red
-        drawRoundRect(
-            color = Color(0xFFEA4335),
-            topLeft = pt(40f, 40f),
-            size = sz(276f, 136f),
-            cornerRadius = CornerRadius(24f * s, 24f * s),
-        )
-
-        // Right blade: Flat Material Amber
-        drawRoundRect(
-            color = Color(0xFFFBBC04),
-            topLeft = pt(336f, 40f),
-            size = sz(136f, 276f),
-            cornerRadius = CornerRadius(24f * s, 24f * s),
-        )
-
-        // Bottom blade: Flat Material Emerald Green
-        drawRoundRect(
-            color = Color(0xFF34A853),
-            topLeft = pt(196f, 336f),
-            size = sz(276f, 136f),
-            cornerRadius = CornerRadius(24f * s, 24f * s),
-        )
-
-        // Left blade: Signature Flat Piks Blue
-        drawRoundRect(
-            color = Color(0xFF448AFF),
-            topLeft = pt(40f, 196f),
-            size = sz(136f, 276f),
-            cornerRadius = CornerRadius(24f * s, 24f * s),
-        )
-    }
-}
 
 @Composable
 fun PiksSurfaceCard(
@@ -436,4 +387,21 @@ fun PiksPasswordConfirmDialog(
             }
         },
     )
+}
+
+@Composable
+fun SettingsStatusBadge(label: String, fg: Color, bg: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(bg)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg,
+            fontWeight = FontWeight.Bold,
+        )
+    }
 }

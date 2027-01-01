@@ -1,132 +1,154 @@
 #!/usr/bin/env python3
-"""Generate exact 4-blade geometric shutter Piks iOS AppIcon (1024x1024) matching Android."""
+"""Generate the Piks app icons for iOS: one icon set per color, each with a light, dark and tinted 1024 px version.
+
+The mark comes from Android's ic_piks_mark.xml and the colors from PiksAppIcons.swift, so neither is repeated here.
+"""
 import json
+import math
 import pathlib
+import re
+import xml.etree.ElementTree as ET
+
 from PIL import Image, ImageDraw
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS_DIR = ROOT / "Piks" / "Resources" / "Assets.xcassets"
-ICON_DIR = ASSETS_DIR / "AppIcon.appiconset"
+COLORS = ROOT / "Packages" / "PiksCore" / "Sources" / "PiksCore" / "Models" / "PiksAppIcons.swift"
+MARK = ROOT.parent / "android" / "app" / "src" / "main" / "res" / "drawable" / "ic_piks_mark.xml"
+
+SIZE = 1024
+SUPERSAMPLING = 4
+# The icon was designed on a 120 x 120 canvas; the mark's own 96 x 96 box sits here in it
+DESIGN_SIZE = 120.0
+MARK_ORIGIN = (14.9, 13.5)
+
+WHITE = 0xFFFFFF
+INK = 0x1E2030
+# iOS recolors the tinted version by brightness, so it is the same gray for every color
+TINTED_GROUND = 0x222222
+
+Point = tuple[float, float]
 
 
-def draw_rounded_blade(
-    draw: ImageDraw.ImageDraw,
-    x0: float,
-    y0: float,
-    x1: float,
-    y1: float,
-    radii: tuple[float, float, float, float],
-    color: tuple[int, int, int, int],
-) -> None:
-    """Draw a rectangle with independent corner radii (tl, tr, br, bl) and zero corner artifacts."""
-    tl, tr, br, bl = radii
-    # Center horizontal & vertical bands plus each corner's exact inner quadrant
-    # 1. Start with a solid polygon covering the octagon formed by cutting off only the 4 corner squares
-    pts = [
-        (x0 + tl, y0),
-        (x1 - tr, y0),
-        (x1, y0 + tr),
-        (x1, y1 - br),
-        (x1 - br, y1),
-        (x0 + bl, y1),
-        (x0, y1 - bl),
-        (x0, y0 + tl),
+def flatten(path_data: str) -> list[Point]:
+    """Points along one path. Knows the commands ic_piks_mark.xml uses: M, L, C, Q, Z and relative circle arcs."""
+    tokens = re.findall(r"[A-Za-z]|-?\d*\.?\d+", path_data)
+    points: list[Point] = []
+    command = ""
+    i = 0
+
+    def take(count: int) -> list[float]:
+        nonlocal i
+        values = [float(v) for v in tokens[i:i + count]]
+        i += count
+        return values
+
+    while i < len(tokens):
+        if tokens[i].isalpha():
+            command = tokens[i]
+            i += 1
+        if command in "ML":
+            x, y = take(2)
+            points.append((x, y))
+        elif command in "CQ":
+            values = take(6 if command == "C" else 4)
+            curve = [points[-1], *zip(values[::2], values[1::2])]
+            points.extend(bezier(curve, step / 64) for step in range(1, 65))
+        elif command == "a":
+            radius, _, _, _, _, dx, dy = take(7)
+            # Only used for the sun: two half circles, drawn here as one full circle
+            if (dx, dy) == (2 * radius, 0):
+                x, y = points.pop()
+                return circle((x + radius, y), radius)
+            raise ValueError(f"Unsupported arc in {path_data}")
+        elif command == "Z":
+            points.append(points[0])
+        else:
+            raise ValueError(f"Unsupported command {command} in {path_data}")
+    return points
+
+
+def bezier(curve: list[Point], t: float) -> Point:
+    while len(curve) > 1:
+        curve = [(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) for a, b in zip(curve, curve[1:])]
+    return curve[0]
+
+
+def circle(center: Point, radius: float) -> list[Point]:
+    return [
+        (center[0] + radius * math.cos(math.tau * k / 256), center[1] + radius * math.sin(math.tau * k / 256))
+        for k in range(256)
     ]
-    draw.polygon(pts, fill=color)
-    # 2. Fill the 4 exact quarter-circle arcs (plus 1px overlap into the polygon to avoid hairline seams)
-    if tl > 0:
-        draw.pieslice([x0, y0, x0 + 2 * tl, y0 + 2 * tl], 180, 270, fill=color)
-        draw.rectangle([x0 + tl, y0, x0 + tl + 1, y0 + tl], fill=color)
-        draw.rectangle([x0, y0 + tl, x0 + tl, y0 + tl + 1], fill=color)
-    if tr > 0:
-        draw.pieslice([x1 - 2 * tr, y0, x1, y0 + 2 * tr], 270, 360, fill=color)
-        draw.rectangle([x1 - tr - 1, y0, x1 - tr, y0 + tr], fill=color)
-        draw.rectangle([x1 - tr, y0 + tr, x1, y0 + tr + 1], fill=color)
-    if br > 0:
-        draw.pieslice([x1 - 2 * br, y1 - 2 * br, x1, y1], 0, 90, fill=color)
-        draw.rectangle([x1 - br - 1, y1 - br, x1 - br, y1], fill=color)
-        draw.rectangle([x1 - br, y1 - br - 1, x1, y1 - br], fill=color)
-    if bl > 0:
-        draw.pieslice([x0, y1 - 2 * bl, x0 + 2 * bl, y1], 90, 180, fill=color)
-        draw.rectangle([x0 + bl, y1 - bl, x0 + bl + 1, y1], fill=color)
-        draw.rectangle([x0, y1 - bl - 1, x0 + bl, y1 - bl], fill=color)
 
 
-def generate_icon(size: int = 1024) -> Image.Image:
-    # 4x supersampling for razor-sharp antialiasing
-    ss = 4
-    dim = size * ss
-    img = Image.new("RGBA", (dim, dim), (255, 255, 255, 255))
-    draw = ImageDraw.Draw(img)
+def draw_mask() -> Image.Image:
+    """The mark as a 1024 px coverage mask, already in its place on the icon."""
+    dim = SIZE * SUPERSAMPLING
+    unit = dim / DESIGN_SIZE
+    mask = Image.new("L", (dim, dim), 0)
+    draw = ImageDraw.Draw(mask)
+    android = "{http://schemas.android.com/apk/res/android}"
 
-    # Coordinate transform matching Android's 512x512 viewport scaled neatly into iOS icon canvas
-    # Safe margin ~14% per side -> scale = 0.72 of 1024
-    scale = (dim / 512.0) * 0.78
-    offset = (dim - 512.0 * scale) / 2.0
+    for path in ET.parse(MARK).getroot().iter("path"):
+        points = [
+            ((x + MARK_ORIGIN[0]) * unit, (y + MARK_ORIGIN[1]) * unit)
+            for x, y in flatten(path.get(f"{android}pathData", ""))
+        ]
+        if path.get(f"{android}fillColor"):
+            draw.polygon(points, fill=255)
+        radius = float(path.get(f"{android}strokeWidth", "0")) * unit / 2
+        if radius:
+            # Round caps and joins: a disc on every point, a band between each pair
+            for (x0, y0), (x1, y1) in zip(points, points[1:]):
+                length = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+                if length:
+                    nx, ny = (y1 - y0) / length * radius, (x0 - x1) / length * radius
+                    draw.polygon([(x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny)], fill=255)
+            for x, y in points:
+                draw.ellipse([x - radius, y - radius, x + radius, y + radius], fill=255)
+    return mask.resize((SIZE, SIZE), Image.Resampling.LANCZOS)
 
-    def tx(v: float) -> float:
-        return offset + v * scale
 
-    def tr(v: float) -> float:
-        return v * scale
+def rgb(color: int) -> tuple[int, int, int]:
+    return (color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF
 
-    # Exact Android ic_launcher_foreground.xml blade coordinates & colors
-    # Top blade: Material Coral Red #EA4335 (outer TL=36, others=16)
-    draw_rounded_blade(
-        draw, tx(40), tx(40), tx(316), tx(176),
-        (tr(36), tr(16), tr(16), tr(16)),
-        (0xEA, 0x43, 0x35, 255),
-    )
-    # Right blade: Material Amber #FBBC04 (outer TR=36, others=16)
-    draw_rounded_blade(
-        draw, tx(336), tx(40), tx(472), tx(316),
-        (tr(16), tr(36), tr(16), tr(16)),
-        (0xFB, 0xBC, 0x04, 255),
-    )
-    # Bottom blade: Material Emerald Green #34A853 (outer BR=36, others=16)
-    draw_rounded_blade(
-        draw, tx(196), tx(336), tx(472), tx(472),
-        (tr(16), tr(16), tr(36), tr(16)),
-        (0x34, 0xA8, 0x53, 255),
-    )
-    # Left blade: Signature Piks Material Blue #448AFF (outer BL=36, others=16)
-    draw_rounded_blade(
-        draw, tx(40), tx(196), tx(176), tx(472),
-        (tr(16), tr(16), tr(16), tr(36)),
-        (0x44, 0x8A, 0xFF, 255),
-    )
 
-    return img.resize((size, size), Image.Resampling.LANCZOS).convert("RGB")
+def write_json(path: pathlib.Path, content: dict) -> None:
+    path.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def main() -> None:
-    ICON_DIR.mkdir(parents=True, exist_ok=True)
-    icon = generate_icon(1024)
-    icon.save(ICON_DIR / "AppIcon.png", format="PNG")
+    icons = re.findall(
+        r'PiksAppIcon\(id: "\w+", name: "[^"]+", lightGround: 0x(\w{6}), darkGround: 0x(\w{6}), '
+        r'alternateIconName: (?:nil|"(\w+)")\)',
+        COLORS.read_text(encoding="utf-8"),
+    )
+    if not icons:
+        raise SystemExit(f"No icon colors found in {COLORS}")
+    mask = draw_mask()
+    info = {"author": "xcode", "version": 1}
+    write_json(ASSETS_DIR / "Contents.json", {"info": info})
 
-    (ASSETS_DIR / "Contents.json").write_text(
-        json.dumps({"info": {"author": "xcode", "version": 1}}, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    (ICON_DIR / "Contents.json").write_text(
-        json.dumps(
-            {
-                "images": [
-                    {
-                        "filename": "AppIcon.png",
-                        "idiom": "universal",
-                        "platform": "ios",
-                        "size": "1024x1024",
-                    }
-                ],
-                "info": {"author": "xcode", "version": 1},
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    print(f"Generated {ICON_DIR / 'AppIcon.png'}")
+    for light, dark, alternate in icons:
+        name = alternate or "AppIcon"
+        folder = ASSETS_DIR / f"{name}.appiconset"
+        folder.mkdir(parents=True, exist_ok=True)
+        images = []
+        for suffix, appearance, ground, mark in (
+            ("", None, int(light, 16), WHITE),
+            ("-Dark", "dark", int(dark, 16), INK),
+            ("-Tinted", "tinted", TINTED_GROUND, WHITE),
+        ):
+            image = Image.new("RGB", (SIZE, SIZE), rgb(ground))
+            image.paste(rgb(mark), (0, 0), mask)
+            filename = f"{name}{suffix}.png"
+            image.save(folder / filename, format="PNG", optimize=True)
+            entry = {"filename": filename, "idiom": "universal", "platform": "ios", "size": f"{SIZE}x{SIZE}"}
+            if appearance:
+                entry["appearances"] = [{"appearance": "luminosity", "value": appearance}]
+            images.append(entry)
+        write_json(folder / "Contents.json", {"images": images, "info": info})
+        print(f"Generated {folder}")
 
 
 if __name__ == "__main__":

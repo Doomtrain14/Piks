@@ -186,7 +186,7 @@ private struct PiksRootView: View {
         .animation(.easeInOut(duration: 0.18), value: vm.showVaultUnlockOverlay)
         .animation(.easeInOut(duration: 0.2), value: vm.isAppLocked)
         .task {
-            // Give the 1.35s 3-stage logo morph animation a full clean moment to play (matching Android)
+            // Give the logo a full clean moment to draw itself (matching Android)
             try? await Task.sleep(nanoseconds: 1_550_000_000)
             minSplashDone = true
         }
@@ -220,7 +220,7 @@ private struct PiksRootView: View {
         }
     }
 
-    /// Exact 1:1 Android splash screen: 3-stage morphing logo + "piks." + "Private. Fast. Simple." (no spinner)
+    /// Exact 1:1 Android splash screen: self-drawing logo + "piks." + "Private. Fast. Simple." (no spinner)
     private var bootView: some View {
         VStack(spacing: 0) {
             AnimatedPiksLogo(size: 84, continuousPulse: true)

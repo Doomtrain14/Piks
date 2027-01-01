@@ -17,6 +17,7 @@ public struct PiksAppShell: View {
     @State private var showProfileMenu = false
     @State private var showSettingsModal = false
     @State private var showAdminModal = false
+    @State private var showCloudPlans = false
     @State private var showSignOutConfirm = false
     @State private var vaultCountdownText: String = "Unlocked"
     @State private var vaultNearExpiry = false
@@ -100,6 +101,10 @@ public struct PiksAppShell: View {
                     showProfileMenu = false
                     vm.openUploadsSheet()
                 },
+                onOpenCloudPlans: {
+                    showProfileMenu = false
+                    showCloudPlans = true
+                },
                 onOpenSettings: {
                     showProfileMenu = false
                     if usesSidebar {
@@ -121,9 +126,12 @@ public struct PiksAppShell: View {
                     showSignOutConfirm = true
                 }
             )
-            .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
             .preferredColorScheme(sheetColorScheme)
+        }
+        .sheet(isPresented: $showCloudPlans) {
+            PiksCloudPlansSheet(vm: vm, isPresented: $showCloudPlans)
+                .preferredColorScheme(sheetColorScheme)
         }
         .sheet(isPresented: $showSettingsModal, onDismiss: {
             if vm.section == .settings || vm.section == .backup || vm.section == .admin {
@@ -363,19 +371,30 @@ public struct PiksAppShell: View {
     @ViewBuilder
     private var sidebarProfileFooter: some View {
         if let user = vm.user {
+            let paidPlan = PiksCloudPlans.plan(forTier: user.subscriptionTier)
+            let photoSize = paidPlan == nil ? 34 : planAvatarPhotoSize(outerSize: 34)
             Button {
                 PiksHaptics.tap()
                 vm.navigate(to: .settings)
             } label: {
                 HStack(spacing: 10) {
-                    PiksAvatarView(
-                        userId: user.id,
+                    PiksPlanAvatar(
+                        plan: paidPlan,
                         displayName: user.displayName,
-                        hasAvatar: user.hasAvatar,
-                        avatarVersion: user.avatarUpdatedAt,
-                        prefetcher: vm.container.prefetcher,
-                        size: 34
-                    )
+                        photoSize: photoSize,
+                        showBadge: false,
+                        cutoutColor: c.surface
+                    ) {
+                        PiksAvatarView(
+                            userId: user.id,
+                            displayName: user.displayName,
+                            hasAvatar: user.hasAvatar,
+                            avatarVersion: user.avatarUpdatedAt,
+                            prefetcher: vm.container.prefetcher,
+                            size: photoSize,
+                            showsBorder: paidPlan == nil
+                        )
+                    }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(user.displayName)
                             .font(.piks(14, weight: .semibold))
@@ -398,7 +417,7 @@ public struct PiksAppShell: View {
             .buttonStyle(.plain)
             .background(.bar)
             .overlay(alignment: .top) { Divider() }
-            .accessibilityLabel("\(user.displayName), open Settings")
+            .accessibilityLabel(user.displayName + (paidPlan.map { ", \($0.name) plan" } ?? "") + ", open Settings")
         }
     }
 
@@ -590,7 +609,7 @@ public struct PiksAppShell: View {
                 vm.navigate(to: .photos)
             }
         } label: {
-            PiksShutterLogo(size: 24, animating: hasActiveBackgroundTask)
+            PiksLogo(size: 24, animating: hasActiveBackgroundTask)
                 .frame(width: 30, height: 30)
                 .contentShape(Rectangle())
         }
@@ -715,21 +734,33 @@ public struct PiksAppShell: View {
 
             // User Profile Photo button (replaces Upload button; opens Profile Menu sheet)
             if let u = vm.user {
+                let paidPlan = PiksCloudPlans.plan(forTier: u.subscriptionTier)
+                // A plan ring keeps the same 32pt outer size, so the bar does not grow
+                let photoSize = paidPlan == nil ? 32 : planAvatarPhotoSize(outerSize: 32)
                 Button {
                     PiksHaptics.tap()
                     showProfileMenu = true
                 } label: {
                     ZStack(alignment: .bottomTrailing) {
-                        PiksAvatarView(
-                            userId: u.id,
+                        PiksPlanAvatar(
+                            plan: paidPlan,
                             displayName: u.displayName,
-                            hasAvatar: u.hasAvatar,
-                            avatarVersion: u.avatarUpdatedAt,
-                            prefetcher: vm.container.prefetcher,
-                            size: 32
-                        )
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+                            photoSize: photoSize,
+                            showBadge: false,
+                            cutoutColor: c.surface
+                        ) {
+                            PiksAvatarView(
+                                userId: u.id,
+                                displayName: u.displayName,
+                                hasAvatar: u.hasAvatar,
+                                avatarVersion: u.avatarUpdatedAt,
+                                prefetcher: vm.container.prefetcher,
+                                size: photoSize,
+                                showsBorder: paidPlan == nil
+                            )
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(paidPlan == nil ? c.borderStrong : .clear, lineWidth: 1))
+                        }
 
                         if vm.pendingUploadCount > 0 {
                             Circle()
@@ -741,7 +772,7 @@ public struct PiksAppShell: View {
                     .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Account and Profile")
+                .accessibilityLabel("Account and Profile" + (paidPlan.map { ", \($0.name) plan" } ?? ""))
             }
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -1011,6 +1042,7 @@ private struct PiksProfileMenuSheet: View {
     @Bindable var vm: PiksViewModel
 
     let onOpenUpload: () -> Void
+    let onOpenCloudPlans: () -> Void
     let onOpenSettings: () -> Void
     let onOpenAdmin: () -> Void
     let onRequestSignOut: () -> Void
@@ -1019,8 +1051,27 @@ private struct PiksProfileMenuSheet: View {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.51"
     }
 
+    private var storageOffer: PiksCloudPlan? {
+        guard let u = vm.user else { return nil }
+        return PiksCloudPlans.storageOffer(
+            tier: u.subscriptionTier,
+            isCloudServer: PiksCoreInfo.isCloudServerURL(vm.serverUrl),
+            isAdmin: u.isAdmin,
+            quotaBytes: u.quotaBytes,
+            adminGrantedQuotaBytes: u.adminGrantedQuotaBytes,
+            defaultFreeQuotaBytes: vm.setupStatus?.effectiveFreeQuotaBytes ?? 1_073_741_824
+        )
+    }
+
+    private func monthlyPrice(of plan: PiksCloudPlan) -> String {
+        guard let productId = PiksCloudProductID.productId(tier: plan.id, yearly: false),
+              let product = vm.billing.product(for: productId) else { return plan.monthlyPrice }
+        return product.displayPrice
+    }
+
     var body: some View {
         let user = vm.user
+        let offer = storageOffer
         let emailOrHandle = (user?.email?.isEmpty == false ? user?.email : nil) ?? "@\(user?.username ?? "")"
         let photoBytes = max(Int64(0), user?.photoBytes ?? 0)
         let videoBytes = max(Int64(0), user?.videoBytes ?? 0)
@@ -1036,17 +1087,27 @@ private struct PiksProfileMenuSheet: View {
                 // User Card + Segmented Storage Bar with Sanka accent gradient wash
                 VStack(alignment: .leading, spacing: 12) {
                     if let u = user {
+                        let paidPlan = PiksCloudPlans.plan(forTier: u.subscriptionTier)
                         HStack(spacing: 12) {
-                            PiksAvatarView(
-                                userId: u.id,
-                                displayName: u.displayName,
-                                hasAvatar: u.hasAvatar,
-                                avatarVersion: u.avatarUpdatedAt,
-                                prefetcher: vm.container.prefetcher,
-                                size: 50
-                            )
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+                            PiksPlanAvatar(
+                                plan: paidPlan,
+                                displayName: u.displayName.isEmpty ? u.username : u.displayName,
+                                photoSize: 50,
+                                showBadge: true,
+                                cutoutColor: c.surfaceRaised
+                            ) {
+                                PiksAvatarView(
+                                    userId: u.id,
+                                    displayName: u.displayName,
+                                    hasAvatar: u.hasAvatar,
+                                    avatarVersion: u.avatarUpdatedAt,
+                                    prefetcher: vm.container.prefetcher,
+                                    size: 50,
+                                    showsBorder: paidPlan == nil
+                                )
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(paidPlan == nil ? c.borderStrong : .clear, lineWidth: 1))
+                            }
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(u.displayName.isEmpty ? u.username : u.displayName)
@@ -1063,61 +1124,72 @@ private struct PiksProfileMenuSheet: View {
                     }
 
                     // Segmented Storage Usage Bar (Photos vs Videos portions)
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Label("Storage", systemImage: "internaldrive")
-                                .font(.piks(.footnote, weight: .semibold))
+                    VStack(spacing: 0) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Label("Storage", systemImage: "internaldrive")
+                                    .font(.piks(.footnote, weight: .semibold))
+                                    .foregroundStyle(c.ink)
+                                Spacer()
+                                Text(
+                                    quotaBytes > 0
+                                        ? "\(FormatUtils.formatBytes(usedBytes)) / \(FormatUtils.formatBytes(quotaBytes))"
+                                        : "\(FormatUtils.formatBytes(usedBytes)) · Unlimited"
+                                )
+                                .font(.piks(.caption, weight: .semibold))
                                 .foregroundStyle(c.ink)
-                            Spacer()
-                            Text(
-                                quotaBytes > 0
-                                    ? "\(FormatUtils.formatBytes(usedBytes)) / \(FormatUtils.formatBytes(quotaBytes))"
-                                    : "\(FormatUtils.formatBytes(usedBytes)) · Unlimited"
-                            )
-                            .font(.piks(.caption, weight: .semibold))
-                            .foregroundStyle(c.ink)
-                            .monospacedDigit()
-                        }
+                                .monospacedDigit()
+                            }
 
-                        GeometryReader { geo in
-                            let w = max(1, geo.size.width)
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(c.border)
-                                HStack(spacing: 0) {
-                                    if photoFrac > 0 {
-                                        Rectangle()
-                                            .fill(c.accent)
-                                            .frame(width: max(4, w * photoFrac))
+                            GeometryReader { geo in
+                                let w = max(1, geo.size.width)
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(c.border)
+                                    HStack(spacing: 0) {
+                                        if photoFrac > 0 {
+                                            Rectangle()
+                                                .fill(c.accent)
+                                                .frame(width: max(4, w * photoFrac))
+                                        }
+                                        if videoFrac > 0 {
+                                            Rectangle()
+                                                .fill(Color(hex: 0x8B5CF6))
+                                                .frame(width: max(4, w * videoFrac))
+                                        }
+                                        Spacer(minLength: 0)
                                     }
-                                    if videoFrac > 0 {
-                                        Rectangle()
-                                            .fill(Color(hex: 0x8B5CF6))
-                                            .frame(width: max(4, w * videoFrac))
-                                    }
-                                    Spacer(minLength: 0)
+                                    .clipShape(Capsule())
                                 }
-                                .clipShape(Capsule())
+                            }
+                            .frame(height: 8)
+
+                            HStack {
+                                HStack(spacing: 5) {
+                                    Circle().fill(c.accent).frame(width: 8, height: 8)
+                                    Text("Photos \(FormatUtils.formatBytes(photoBytes))")
+                                        .font(.piks(.caption2))
+                                        .foregroundStyle(c.muted)
+                                }
+                                Spacer()
+                                HStack(spacing: 5) {
+                                    Circle().fill(Color(hex: 0x8B5CF6)).frame(width: 8, height: 8)
+                                    Text("Videos \(FormatUtils.formatBytes(videoBytes))")
+                                        .font(.piks(.caption2))
+                                        .foregroundStyle(c.muted)
+                                }
                             }
                         }
-                        .frame(height: 8)
+                        .padding([.horizontal, .top], 12)
+                        .padding(.bottom, offer == nil ? 12 : 0)
 
-                        HStack {
-                            HStack(spacing: 5) {
-                                Circle().fill(c.accent).frame(width: 8, height: 8)
-                                Text("Photos \(FormatUtils.formatBytes(photoBytes))")
-                                    .font(.piks(.caption2))
-                                    .foregroundStyle(c.muted)
-                            }
-                            Spacer()
-                            HStack(spacing: 5) {
-                                Circle().fill(Color(hex: 0x8B5CF6)).frame(width: 8, height: 8)
-                                Text("Videos \(FormatUtils.formatBytes(videoBytes))")
-                                    .font(.piks(.caption2))
-                                    .foregroundStyle(c.muted)
-                            }
+                        if let offer {
+                            PiksStorageOffer(
+                                plan: offer,
+                                price: monthlyPrice(of: offer),
+                                action: onOpenCloudPlans
+                            )
                         }
                     }
-                    .padding(12)
                     .background(c.surfaceSubtle.opacity(0.85))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
@@ -1246,5 +1318,13 @@ private struct PiksProfileMenuSheet: View {
             .padding(16)
         }
         .background(c.surface)
+        // The offer makes the menu taller than half a screen; open high enough to still show Sign out
+        .presentationDetents(offer == nil ? [.medium, .large] : [.fraction(0.66), .large])
+        .task {
+            // Localized App Store price for the offer; the built-in price shows until it arrives
+            if storageOffer != nil, vm.billing.productsById.isEmpty {
+                await vm.billing.loadProducts()
+            }
+        }
     }
 }

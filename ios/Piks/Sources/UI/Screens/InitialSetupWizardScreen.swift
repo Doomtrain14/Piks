@@ -63,7 +63,7 @@ public struct InitialSetupWizardScreen: View {
             // Top progress header
             VStack(spacing: 10) {
                 HStack {
-                    PiksShutterLogo(size: 26)
+                    PiksLogo(size: 26)
                     Text("Welcome to Piks")
                         .font(.piks(18, weight: .bold))
                         .foregroundStyle(c.ink)
