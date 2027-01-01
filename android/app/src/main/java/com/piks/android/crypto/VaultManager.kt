@@ -76,6 +76,9 @@ class VaultManager(
     private val metadataCache = ConcurrentHashMap<String, EncryptedMediaMetadata>()
     private val fileKeyCache = ConcurrentHashMap<String, ByteArray>()
     private val albumShareKeyCache = ConcurrentHashMap<String, ByteArray>()
+
+    /** Key version behind each cached album key, so a rotated key replaces the old one. */
+    private val albumShareKeyVersions = ConcurrentHashMap<String, Int>()
     private val decryptedThumbCache = LruCache<String, ByteArray>(120)
 
     @Volatile
@@ -341,9 +344,10 @@ class VaultManager(
         _status.value = VaultStatus.LOADING
     }
 
-    fun registerAlbumShareKey(albumId: String, ask: ByteArray) {
+    fun registerAlbumShareKey(albumId: String, ask: ByteArray, version: Int) {
         albumShareKeyCache[albumId]?.fill(0)
         albumShareKeyCache[albumId] = ask.copyOf()
+        albumShareKeyVersions[albumId] = version
         _shareKeyVersion.value += 1
         _metaVersion.value += 1
     }
@@ -351,7 +355,10 @@ class VaultManager(
     fun getCachedAlbumShareKey(albumId: String): ByteArray? = albumShareKeyCache[albumId]?.copyOf()
 
     suspend fun resolveAlbumShareKey(album: AlbumSummary): ByteArray? = withContext(Dispatchers.Default) {
-        albumShareKeyCache[album.id]?.let { return@withContext it.copyOf() }
+        val version = if (album.isSharedWithMe) album.recipientWrappedAsk?.askVersion ?: 0 else album.askVersion
+        if ((albumShareKeyVersions[album.id] ?: 0) >= version) {
+            albumShareKeyCache[album.id]?.let { return@withContext it.copyOf() }
+        }
         val mk = masterKey ?: return@withContext null
 
         if (!album.isSharedWithMe && !album.ownerWrappedAskB64.isNullOrBlank() && !album.ownerAskIvB64.isNullOrBlank()) {
@@ -362,6 +369,7 @@ class VaultManager(
                     album.ownerAskIvB64,
                 )
                 albumShareKeyCache[album.id] = ask.copyOf()
+                albumShareKeyVersions[album.id] = version
                 _shareKeyVersion.value += 1
                 _metaVersion.value += 1
                 ask
@@ -386,6 +394,7 @@ class VaultManager(
                     recipWrap.ephemeralPubB64,
                 )
                 albumShareKeyCache[album.id] = ask.copyOf()
+                albumShareKeyVersions[album.id] = version
                 _shareKeyVersion.value += 1
                 _metaVersion.value += 1
                 ask
@@ -572,6 +581,7 @@ class VaultManager(
         fileKeyCache.clear()
         albumShareKeyCache.values.forEach { it.fill(0) }
         albumShareKeyCache.clear()
+        albumShareKeyVersions.clear()
         shareKeypair?.privateKey?.fill(0)
         shareKeypair = null
         metadataCache.clear()

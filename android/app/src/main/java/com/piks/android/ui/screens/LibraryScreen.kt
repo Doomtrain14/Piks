@@ -1917,13 +1917,19 @@ private fun LibraryDuplicatesSubView(
     var groups by remember { mutableStateOf<List<DuplicateGroupUi>>(emptyList()) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var trashing by remember { mutableStateOf(false) }
+    var confirmTrash by remember { mutableStateOf(false) }
 
     fun rescan() {
         scope.launch {
             loading = true
             val found = faceClustering.scanDuplicates(allKnownItems)
             groups = found
-            selectedIds = found.flatMap { it.items.drop(1).map { m -> m.id } }.toSet()
+            // Safety: ONLY pre-select verified exact duplicates (byte-identical hashes).
+            // Visually similar AI/perceptual matches stay unchecked for manual review!
+            selectedIds = found
+                .filter { it.reason == "exact" }
+                .flatMap { it.items.drop(1).map { m -> m.id } }
+                .toSet()
             loading = false
         }
     }
@@ -1933,6 +1939,7 @@ private fun LibraryDuplicatesSubView(
     val selectedBytes = remember(groups, selectedIds) {
         groups.flatMap { it.items }.filter { it.id in selectedIds }.sumOf { it.effectiveSizeBytes }
     }
+    val hasSimilarGroups = remember(groups) { groups.any { it.reason != "exact" } }
 
     LazyColumn(
         modifier = Modifier
@@ -1947,37 +1954,38 @@ private fun LibraryDuplicatesSubView(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "dup-hdr") {
-            LibrarySubHeader(
-                title = "Duplicate Photos",
-                subtitle = "ML similarity + exact hash scan",
-                onBack = onBack,
-                trailing = {
-                    if (selectedIds.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(c.danger)
-                                .clickable(enabled = !trashing) {
-                                    scope.launch {
-                                        trashing = true
-                                        if (onTrashIds(selectedIds.toList())) {
-                                            rescan()
-                                        }
-                                        trashing = false
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                text = "Trash ${selectedIds.size} (${FormatUtils.formatBytes(selectedBytes)})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LibrarySubHeader(
+                    title = "Duplicate Photos",
+                    subtitle = "Exact matches pre-selected · similar photos require review",
+                    onBack = onBack,
+                    trailing = {
+                        if (selectedIds.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(c.danger)
+                                    .clickable(enabled = !trashing) { confirmTrash = true }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    text = "Trash ${selectedIds.size} (${FormatUtils.formatBytes(selectedBytes)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+                if (!loading && hasSimilarGroups) {
+                    Text(
+                        text = "Only exact duplicates are selected automatically. Visually similar photos are left unselected so you can review them first.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.muted,
+                    )
+                }
+            }
         }
 
         if (loading) {
@@ -2027,21 +2035,26 @@ private fun LibraryDuplicatesSubView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("${group.items.size} similar items", style = MaterialTheme.typography.labelLarge, color = c.ink)
+                        val isExact = group.reason == "exact"
+                        Text(
+                            text = if (isExact) "${group.items.size} exact copies" else "${group.items.size} similar items",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = c.ink,
+                        )
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(c.accentSoft)
+                                .background(if (isExact) c.successSoft else c.warningSoft)
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                         ) {
                             Text(
                                 text = when (group.reason) {
-                                    "exact" -> "Exact match"
-                                    "ml" -> "${(group.similarity * 100).roundToInt()}% AI match"
-                                    else -> "${(group.similarity * 100).roundToInt()}% visual match"
+                                    "exact" -> "Exact duplicate"
+                                    "ml" -> "Similar · ${(group.similarity * 100).roundToInt()}% — review"
+                                    else -> "Similar · ${(group.similarity * 100).roundToInt()}% — review"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = c.accentInk,
+                                color = if (isExact) c.success else c.warning,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -2120,6 +2133,40 @@ private fun LibraryDuplicatesSubView(
                 }
             }
         }
+    }
+
+    if (confirmTrash && selectedIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { confirmTrash = false },
+            containerColor = c.surface,
+            title = { Text("Move duplicates to Trash?", style = MaterialTheme.typography.titleLarge, color = c.ink) },
+            text = {
+                Text(
+                    text = "Move ${selectedIds.size} selected ${if (selectedIds.size == 1) "item" else "items"} (${FormatUtils.formatBytes(selectedBytes)}) to Trash? You can restore them from Trash later.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                )
+            },
+            confirmButton = {
+                PiksPrimaryButton(
+                    text = if (trashing) "Moving…" else "Move to Trash",
+                    enabled = !trashing,
+                    onClick = {
+                        confirmTrash = false
+                        scope.launch {
+                            trashing = true
+                            if (onTrashIds(selectedIds.toList())) {
+                                rescan()
+                            }
+                            trashing = false
+                        }
+                    },
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmTrash = false }) { Text("Cancel", color = c.muted) }
+            },
+        )
     }
 }
 

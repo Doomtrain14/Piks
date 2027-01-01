@@ -49,6 +49,7 @@ public final class VaultManager: @unchecked Sendable {
     @ObservationIgnored private var metadataCache: [String: EncryptedMediaMetadata] = [:]
     @ObservationIgnored private var fileKeyCache: [String: Data] = [:]
     @ObservationIgnored private var albumShareKeyCache: [String: Data] = [:]
+    @ObservationIgnored private var albumShareKeyVersions: [String: Int] = [:]
     @ObservationIgnored private let decryptedThumbCache = NSCache<NSString, NSData>()
 
     public init(
@@ -71,6 +72,10 @@ public final class VaultManager: @unchecked Sendable {
     public func isUnlocked() -> Bool {
         guard status == .unlocked else { return false }
         return lock.withLock { masterKey != nil }
+    }
+
+    public func hasVault() -> Bool {
+        status == .locked || status == .unlocked
     }
 
     public func getMasterKeyCopy() -> Data? {
@@ -467,10 +472,11 @@ public final class VaultManager: @unchecked Sendable {
 
     // MARK: - Album Share Keys & Item File Keys
 
-    public func registerAlbumShareKey(albumId: String, ask: Data) {
+    public func registerAlbumShareKey(albumId: String, ask: Data, version: Int = 0) {
         lock.lock()
         albumShareKeyCache[albumId]?.zeroOut()
         albumShareKeyCache[albumId] = Data(ask)
+        albumShareKeyVersions[albumId] = max(version, albumShareKeyVersions[albumId] ?? 0)
         lock.unlock()
         Task { @MainActor in
             self.shareKeyVersion += 1
@@ -485,7 +491,14 @@ public final class VaultManager: @unchecked Sendable {
     }
 
     public func resolveAlbumShareKey(album: AlbumSummary) async -> Data? {
-        if let cached = getCachedAlbumShareKey(albumId: album.id) { return cached }
+        let wantedVersion = album.isSharedWithMe ? (album.recipientWrappedAsk?.askVersion ?? 0) : album.askVersion
+        let cached: Data? = lock.withLock {
+            if (albumShareKeyVersions[album.id] ?? 0) >= wantedVersion {
+                return albumShareKeyCache[album.id].map { Data($0) }
+            }
+            return nil
+        }
+        if let cached { return cached }
         guard let mk = getMasterKeyCopy() else { return nil }
 
         if !album.isSharedWithMe,
@@ -496,7 +509,7 @@ public final class VaultManager: @unchecked Sendable {
                 ownerWrappedAskB64: wrapped,
                 ownerAskIvB64: iv
             ) {
-                registerAlbumShareKey(albumId: album.id, ask: ask)
+                registerAlbumShareKey(albumId: album.id, ask: ask, version: wantedVersion)
                 return ask
             }
         }
@@ -526,7 +539,7 @@ public final class VaultManager: @unchecked Sendable {
                    askIvB64: recipWrap.askIvB64,
                    ephemeralPubB64: recipWrap.ephemeralPubB64
                ) {
-                registerAlbumShareKey(albumId: album.id, ask: ask)
+                registerAlbumShareKey(albumId: album.id, ask: ask, version: wantedVersion)
                 return ask
             }
         }
@@ -734,6 +747,7 @@ public final class VaultManager: @unchecked Sendable {
         fileKeyCache.removeAll()
         for k in albumShareKeyCache.keys { albumShareKeyCache[k]?.zeroOut() }
         albumShareKeyCache.removeAll()
+        albumShareKeyVersions.removeAll()
         shareKeypair?.privateKey.zeroOut()
         shareKeypair = nil
         metadataCache.removeAll()

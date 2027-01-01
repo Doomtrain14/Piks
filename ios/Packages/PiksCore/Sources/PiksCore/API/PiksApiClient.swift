@@ -5,14 +5,25 @@ public struct ApiException: Error, LocalizedError, Equatable, Sendable {
     public let message: String
     public let code: String?
     public let expectedOffset: Int64?
+    public let retryAt: String?
+    public let retryAfterSeconds: Int64?
 
     public var errorDescription: String? { message }
 
-    public init(status: Int, message: String, code: String? = nil, expectedOffset: Int64? = nil) {
+    public init(
+        status: Int,
+        message: String,
+        code: String? = nil,
+        expectedOffset: Int64? = nil,
+        retryAt: String? = nil,
+        retryAfterSeconds: Int64? = nil
+    ) {
         self.status = status
         self.message = message
         self.code = code
         self.expectedOffset = expectedOffset
+        self.retryAt = retryAt
+        self.retryAfterSeconds = retryAfterSeconds
     }
 }
 
@@ -219,6 +230,23 @@ public final class PiksApiClient: @unchecked Sendable {
 
     public func me() async throws -> UserProfile {
         let resp: UserResponse = try await requestJSON(method: "GET", path: "/api/auth/me")
+        return resp.user
+    }
+
+    public func checkUsernameAvailable(_ username: String) async throws -> UsernameAvailabilityResponse {
+        try await requestJSON(
+            method: "GET",
+            path: "/api/auth/username-available",
+            queryItems: [URLQueryItem(name: "username", value: username)]
+        )
+    }
+
+    public func updateUsername(_ username: String) async throws -> UserProfile {
+        let resp: UserResponse = try await requestJSONDict(
+            method: "PATCH",
+            path: "/api/auth/username",
+            body: ["username": username]
+        )
         return resp.user
     }
 
@@ -934,6 +962,77 @@ public final class PiksApiClient: @unchecked Sendable {
         )
     }
 
+    public func inviteToAlbum(
+        albumId: String,
+        username: String,
+        canUpload: Bool,
+        allowDownload: Bool,
+        includeEncrypted: Bool
+    ) async throws -> (response: InviteToAlbumResponse, alreadyWaiting: Bool) {
+        let body: [String: Any] = [
+            "username": username,
+            "canUpload": canUpload,
+            "allowDownload": allowDownload,
+            "includeEncrypted": includeEncrypted,
+        ]
+        let raw = try JSONSerialization.data(withJSONObject: body, options: [])
+        let url = try buildURL(path: "/api/albums/\(encodeSegment(albumId))/invitations")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = raw
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        attachCookies(to: &req)
+        let (parsed, statusCode): (InviteToAlbumResponse, Int) = try await executeAndParseWithStatus(req)
+        return (parsed, statusCode == 200)
+    }
+
+    public func updateAlbumInvitation(
+        albumId: String,
+        invitationId: String,
+        canUpload: Bool? = nil,
+        allowDownload: Bool? = nil,
+        includeEncrypted: Bool? = nil
+    ) async throws -> AlbumShareDetails {
+        var body: [String: Any] = [:]
+        if let v = canUpload { body["canUpload"] = v }
+        if let v = allowDownload { body["allowDownload"] = v }
+        if let v = includeEncrypted { body["includeEncrypted"] = v }
+        let resp: AlbumShareDetailsResponse = try await requestJSONDict(
+            method: "PATCH",
+            path: "/api/albums/\(encodeSegment(albumId))/invitations/\(encodeSegment(invitationId))",
+            body: body
+        )
+        return resp.shares
+    }
+
+    public func cancelAlbumInvitation(albumId: String, invitationId: String) async throws -> AlbumShareDetails {
+        let resp: AlbumShareDetailsResponse = try await requestJSON(
+            method: "DELETE",
+            path: "/api/albums/\(encodeSegment(albumId))/invitations/\(encodeSegment(invitationId))"
+        )
+        return resp.shares
+    }
+
+    public func listInvitations() async throws -> [AlbumInvitation] {
+        let resp: AlbumInvitationsResponse = try await requestJSON(method: "GET", path: "/api/invitations")
+        return resp.invitations
+    }
+
+    public func acceptInvitation(id: String) async throws -> AlbumSummary {
+        let resp: AlbumResponse = try await requestJSON(
+            method: "POST",
+            path: "/api/invitations/\(encodeSegment(id))/accept"
+        )
+        return resp.album
+    }
+
+    public func declineInvitation(id: String) async throws {
+        let _: OkResponse = try await requestJSON(
+            method: "POST",
+            path: "/api/invitations/\(encodeSegment(id))/decline"
+        )
+    }
+
     public func searchShareableUsers(query: String = "") async throws -> [ShareableUser] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let qItems = trimmed.isEmpty ? [] : [URLQueryItem(name: "q", value: trimmed)]
@@ -1466,6 +1565,11 @@ public final class PiksApiClient: @unchecked Sendable {
     }
 
     private func executeAndParse<T: Decodable>(_ request: URLRequest) async throws -> T {
+        let (parsed, _): (T, Int) = try await executeAndParseWithStatus(request)
+        return parsed
+    }
+
+    private func executeAndParseWithStatus<T: Decodable>(_ request: URLRequest) async throws -> (T, Int) {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw ApiException(status: 0, message: "Invalid HTTP response")
@@ -1477,16 +1581,28 @@ public final class PiksApiClient: @unchecked Sendable {
             var msg = "Request failed (\(http.statusCode))"
             var code: String? = nil
             var expectedOffset: Int64? = nil
+            var retryAt: String? = nil
+            var retryAfterSeconds: Int64? = http.value(forHTTPHeaderField: "Retry-After")
+                .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
             if let errBody = try? decoder.decode(ApiErrorBody.self, from: data) {
                 if let e = errBody.error, !e.isEmpty { msg = e }
                 // Here `error` is only "Too Many Requests"; `message` says how long to wait
                 if errBody.code == "RATE_LIMITED", let m = errBody.message, !m.isEmpty { msg = m }
                 code = errBody.code
                 expectedOffset = errBody.expectedOffset
+                retryAt = errBody.retryAt
+                retryAfterSeconds = errBody.retryAfterSeconds ?? retryAfterSeconds
             }
-            throw ApiException(status: http.statusCode, message: msg, code: code, expectedOffset: expectedOffset)
+            throw ApiException(
+                status: http.statusCode,
+                message: msg,
+                code: code,
+                expectedOffset: expectedOffset,
+                retryAt: retryAt,
+                retryAfterSeconds: retryAfterSeconds
+            )
         }
-        return try decoder.decode(T.self, from: data)
+        return (try decoder.decode(T.self, from: data), http.statusCode)
     }
 
     private func encodeSegment(_ value: String) -> String {

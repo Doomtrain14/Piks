@@ -3,9 +3,10 @@ import UIKit
 import PiksCore
 
 /// Full zero-knowledge Album Sharing sheet matching Android's ShareAlbumSheet 1:1:
-/// - Share with other Piks users (Can upload, Allow download, Include encrypted)
+/// - Invite other Piks users by exact @username (Can upload, Allow download, Include encrypted)
+/// - Pending invitations management (toggle permissions or cancel)
 /// - E2EE X25519 Album Share Key (ASK) wrapping, Sync Keys & Rotate Share Key
-/// - Public Share Links with label, password, expiry, download toggle & `#k=` URL-fragment key
+/// - Public Share Links with label, password, expiry, download toggle & guaranteed `#k=` URL-fragment key
 public struct ShareAlbumSheet: View {
     @Environment(\.piksColors) private var c
     @Environment(\.dismiss) private var dismiss
@@ -13,7 +14,7 @@ public struct ShareAlbumSheet: View {
     let album: AlbumSummary
 
     private enum ShareTab: String, CaseIterable {
-        case people = "Server Users"
+        case people = "People"
         case links = "Public Links"
     }
 
@@ -21,8 +22,8 @@ public struct ShareAlbumSheet: View {
     @State private var details: AlbumShareDetails? = nil
     @State private var loading = true
     @State private var busy = false
-    @State private var userSearch = ""
-    @State private var searchResults: [ShareableUser] = []
+    @State private var inviteUsername = ""
+    @State private var inviteError: String? = nil
 
     // New recipient permissions
     @State private var newCanUpload = false
@@ -44,6 +45,12 @@ public struct ShareAlbumSheet: View {
         vm.user?.requireEncryption ?? true
     }
 
+    private var latestAlbum: AlbumSummary {
+        vm.albums.first(where: { $0.id == album.id })
+            ?? vm.sharedAlbums.first(where: { $0.id == album.id })
+            ?? album
+    }
+
     public var body: some View {
         NavigationStack {
             Form {
@@ -62,7 +69,7 @@ public struct ShareAlbumSheet: View {
 
                     Section {
                         Picker("Share Mode", selection: $activeTab) {
-                            Text("Users (\(details.recipients.count))").tag(ShareTab.people)
+                            Text("People (\(details.recipients.count + (details.pendingInvitations?.count ?? 0)))").tag(ShareTab.people)
                             Text("Public Links (\(details.publicLinks.count))").tag(ShareTab.links)
                         }
                         .pickerStyle(.segmented)
@@ -71,13 +78,18 @@ public struct ShareAlbumSheet: View {
                     }
 
                     if activeTab == .people {
-                        Section("Add Piks Users") {
-                            TextField("Search username or name…", text: $userSearch)
+                        Section {
+                            TextField("Enter exact @username", text: $inviteUsername)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                                .onChange(of: userSearch) { _, q in
-                                    Task { searchResults = (try? await vm.container.api.searchShareableUsers(query: q)) ?? [] }
+                                .onChange(of: inviteUsername) { _, _ in
+                                    if inviteError != nil { inviteError = nil }
                                 }
+                            if let inviteError, !inviteError.isEmpty {
+                                Text(inviteError)
+                                    .font(.piks(12, weight: .medium))
+                                    .foregroundStyle(c.danger)
+                            }
                             Toggle("Can upload", isOn: $newCanUpload).tint(c.accent)
                             Toggle("Allow download", isOn: $newAllowDownload).tint(c.accent)
                             if encryptionRequired {
@@ -95,39 +107,44 @@ public struct ShareAlbumSheet: View {
                                     .tint(c.accent)
                                     .disabled(!vm.vault.isUnlocked())
                             }
-                        }
 
-                        let existingRecipientIds = Set(details.recipients.map(\.userId))
-                        let filteredCandidates = searchResults.filter { candidate in
-                            !existingRecipientIds.contains(candidate.id) && candidate.id != vm.user?.id
-                        }
-
-                        if !filteredCandidates.isEmpty {
-                            Section("Suggestions") {
-                                ForEach(filteredCandidates) { candidate in
-                                    HStack(spacing: 10) {
-                                        PiksAvatarView(
-                                            userId: candidate.id,
-                                            displayName: candidate.displayName,
-                                            hasAvatar: candidate.hasAvatar,
-                                            avatarVersion: candidate.avatarUpdatedAt,
-                                            prefetcher: vm.container.prefetcher,
-                                            size: 34
-                                        )
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(candidate.displayName).font(.piks(13.5, weight: .semibold)).foregroundStyle(c.ink)
-                                            Text("@\(candidate.username)\(candidate.hasVault ? " · Vault ready" : "")")
-                                                .font(.piks(11.5))
-                                                .foregroundStyle(c.muted)
-                                        }
-                                        Spacer()
-                                        Button("Add") {
-                                            PiksHaptics.tap()
-                                            Task { await addRecipient(candidate) }
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        .controlSize(.small)
+                            Button {
+                                PiksHaptics.tap()
+                                Task { await sendInvite() }
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    if busy {
+                                        ProgressView().scaleEffect(0.85)
+                                    } else {
+                                        Label("Send Invitation", systemImage: "paperplane.fill")
+                                            .font(.piks(14, weight: .semibold))
                                     }
+                                    Spacer()
+                                }
+                            }
+                            .disabled(busy || PiksAlbumSharing.cleanUsername(inviteUsername).isEmpty)
+                        } header: {
+                            Text("Invite by Username")
+                        } footer: {
+                            if let me = vm.user, !me.username.isEmpty {
+                                HStack(spacing: 6) {
+                                    Text("Your username is @\(me.username).")
+                                    Button("Copy") {
+                                        PiksHaptics.tap()
+                                        UIPasteboard.general.string = "@\(me.username)"
+                                        vm.showToast("Copied @\(me.username)")
+                                    }
+                                    .font(.piks(.caption, weight: .semibold))
+                                }
+                            }
+                        }
+
+                        let pendingInvitations = details.pendingInvitations ?? []
+                        if !pendingInvitations.isEmpty {
+                            Section("Pending Invitations (\(pendingInvitations.count))") {
+                                ForEach(pendingInvitations) { inv in
+                                    pendingInvitationRow(inv, hasEncryptedItems: details.encryptedItemCount > 0)
                                 }
                             }
                         }
@@ -290,7 +307,6 @@ public struct ShareAlbumSheet: View {
                 newIncludeEncrypted = encryptionRequired
                 linkIncludeEncrypted = encryptionRequired
                 await reloadShares()
-                searchResults = (try? await vm.container.api.searchShareableUsers(query: "")) ?? []
                 await autoSyncPendingKeysIfNeeded()
             }
             .alert("Rotate Album Share Key?", isPresented: $showRotateKeyConfirm) {
@@ -341,6 +357,73 @@ public struct ShareAlbumSheet: View {
             .buttonStyle(.bordered)
             .disabled(!vm.vault.isUnlocked() || busy)
         }
+    }
+
+    private func pendingInvitationRow(_ inv: PendingAlbumInvitation, hasEncryptedItems: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                PiksAvatarView(
+                    userId: inv.userId,
+                    displayName: "@\(inv.username)",
+                    hasAvatar: false,
+                    avatarVersion: nil,
+                    prefetcher: vm.container.prefetcher,
+                    size: 34
+                )
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("@\(inv.username)").font(.piks(13.5, weight: .semibold)).foregroundStyle(c.ink)
+                    Text(PiksAlbumSharing.invitedOn(inv.createdAt)).font(.piks(11.5)).foregroundStyle(c.muted)
+                }
+                Spacer()
+                Button {
+                    PiksHaptics.tap()
+                    Task { await cancelInvitation(inv) }
+                } label: {
+                    Image(systemName: "xmark.circle").foregroundStyle(c.danger)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cancel invitation")
+            }
+            HStack(spacing: 8) {
+                permBadge("Upload", active: inv.canUpload) {
+                    Task { await updateInvitation(inv, canUpload: !inv.canUpload) }
+                }
+                permBadge("Download", active: inv.allowDownload) {
+                    Task { await updateInvitation(inv, allowDownload: !inv.allowDownload) }
+                }
+                permBadge("Encrypted", active: inv.includeEncrypted) {
+                    if !(encryptionRequired && inv.includeEncrypted) {
+                        Task { await updateInvitation(inv, includeEncrypted: !inv.includeEncrypted) }
+                    }
+                }
+            }
+
+            if hasEncryptedItems && inv.includeEncrypted && !inv.hasWrappedKey {
+                if let pub = inv.sharePublicKeyB64, !pub.isEmpty {
+                    Button {
+                        PiksHaptics.tap()
+                        Task { await syncOrRotateKeys(rotate: false) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.triangle.2.circlepath").font(.piks(11, weight: .semibold))
+                            Text("Sync key").font(.piks(11.5, weight: .semibold))
+                        }
+                        .foregroundStyle(c.accentInk)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(c.accentSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!vm.vault.isUnlocked() || busy)
+                } else {
+                    Text("Waiting for user to unlock Vault")
+                        .font(.piks(11.5, weight: .medium))
+                        .foregroundStyle(c.warning)
+                }
+            }
+        }
+        .padding(.vertical, 6)
     }
 
     private func recipientRow(_ r: AlbumShareRecipient, hasEncryptedItems: Bool) -> some View {
@@ -431,7 +514,7 @@ public struct ShareAlbumSheet: View {
     }
 
     private func ensureAlbumShareKey() async throws -> Data {
-        if let existing = await vm.vault.resolveAlbumShareKey(album: album) {
+        if let existing = await vm.vault.resolveAlbumShareKey(album: latestAlbum) {
             return existing
         }
         guard let mk = vm.vault.getMasterKeyCopy() else {
@@ -444,18 +527,14 @@ public struct ShareAlbumSheet: View {
             ownerWrappedAskB64: ownerWrapped,
             ownerAskIvB64: ownerIv
         )
-        vm.vault.registerAlbumShareKey(albumId: album.id, ask: ask)
+        vm.vault.registerAlbumShareKey(albumId: album.id, ask: ask, version: details?.askVersion ?? 0)
         return ask
     }
 
     private func autoSyncPendingKeysIfNeeded() async {
         guard !didAutoSync, vm.vault.isUnlocked(), let d = details else { return }
         didAutoSync = true
-        let hasUnsyncedItems = d.encryptedItemCount > 0 && d.wrappedItemCount < d.encryptedItemCount
-        let hasUnsyncedRecipients = d.recipients.contains {
-            $0.includeEncrypted && !$0.hasWrappedAsk && !($0.sharePublicKeyB64?.isEmpty ?? true)
-        }
-        if hasUnsyncedItems || hasUnsyncedRecipients {
+        if PiksAlbumSharing.keysMissing(d) {
             await syncOrRotateKeys(rotate: false, silentToast: true)
         }
     }
@@ -520,24 +599,45 @@ public struct ShareAlbumSheet: View {
                 }
             }
 
-            // Re-wrap ASK for all eligible encrypted recipients
+            // Re-wrap ASK for all eligible encrypted recipients AND pending invitations
+            let targets = PiksAlbumSharing.keyTargets(cur, rotate: rotate)
             var recipKeys: [(String, PiksCryptoEngine.RecipientWrappedAsk)] = []
-            for r in cur.recipients where r.includeEncrypted {
-                if let pub = r.sharePublicKeyB64, !pub.isEmpty,
-                   let wrapped = try? PiksCryptoEngine.wrapAlbumShareKeyForRecipient(recipientPublicKeyB64: pub, albumShareKey: ask) {
-                    recipKeys.append((r.userId, wrapped))
+            for t in targets {
+                if let wrapped = try? PiksCryptoEngine.wrapAlbumShareKeyForRecipient(recipientPublicKeyB64: t.sharePublicKeyB64, albumShareKey: ask) {
+                    recipKeys.append((t.userId, wrapped))
                 }
             }
 
-            details = try await vm.container.api.putAlbumShareKey(
-                albumId: album.id,
-                ownerWrappedAskB64: ownerWrapped,
-                ownerAskIvB64: ownerIv,
-                rotate: rotate,
-                itemKeys: itemKeys,
-                recipientKeys: recipKeys
-            )
-            vm.vault.registerAlbumShareKey(albumId: album.id, ask: ask)
+            // Server accepts at most 2000 itemKeys per request — chunk if larger
+            let chunkSize = PiksAlbumSharing.itemKeysPerRequest
+            if itemKeys.count <= chunkSize {
+                details = try await vm.container.api.putAlbumShareKey(
+                    albumId: album.id,
+                    ownerWrappedAskB64: ownerWrapped,
+                    ownerAskIvB64: ownerIv,
+                    rotate: rotate,
+                    itemKeys: itemKeys,
+                    recipientKeys: recipKeys
+                )
+            } else {
+                var offset = 0
+                var isFirst = true
+                while offset < itemKeys.count {
+                    let end = min(offset + chunkSize, itemKeys.count)
+                    let slice = Array(itemKeys[offset..<end])
+                    details = try await vm.container.api.putAlbumShareKey(
+                        albumId: album.id,
+                        ownerWrappedAskB64: ownerWrapped,
+                        ownerAskIvB64: ownerIv,
+                        rotate: isFirst ? rotate : false,
+                        itemKeys: slice,
+                        recipientKeys: isFirst ? recipKeys : []
+                    )
+                    offset = end
+                    isFirst = false
+                }
+            }
+            vm.vault.registerAlbumShareKey(albumId: album.id, ask: ask, version: details?.askVersion ?? 0)
             await vm.loadAlbums()
             if !silentToast {
                 vm.showToast(rotate ? "Album share key rotated" : "Encrypted album keys synced")
@@ -549,13 +649,49 @@ public struct ShareAlbumSheet: View {
         }
     }
 
-    private func addRecipient(_ candidate: ShareableUser) async {
+    private func sendInvite() async {
+        let cleaned = PiksAlbumSharing.cleanUsername(inviteUsername)
+        guard !cleaned.isEmpty else { return }
+        if cleaned == vm.user?.username.lowercased() {
+            inviteError = PiksAlbumSharing.ownName
+            return
+        }
         busy = true
+        inviteError = nil
         defer { busy = false }
+        let effectiveIncludeEncrypted = encryptionRequired || newIncludeEncrypted
         do {
-            let effectiveIncludeEncrypted = encryptionRequired || newIncludeEncrypted
+            let (res, alreadyWaiting) = try await vm.container.api.inviteToAlbum(
+                albumId: album.id,
+                username: cleaned,
+                canUpload: newCanUpload,
+                allowDownload: newAllowDownload,
+                includeEncrypted: effectiveIncludeEncrypted
+            )
+            details = res.shares
+            inviteUsername = ""
+            if effectiveIncludeEncrypted, vm.vault.isUnlocked() {
+                await syncOrRotateKeys(rotate: false, silentToast: true)
+            }
+            await vm.loadAlbums()
+            vm.showToast(alreadyWaiting ? PiksAlbumSharing.alreadyInvited(cleaned) : PiksAlbumSharing.invited(cleaned))
+        } catch let err as ApiException where err.status == 404 && err.code == nil {
+            // Fallback for older servers that don't expose /invitations yet
+            await addRecipientFallback(username: cleaned, includeEncrypted: effectiveIncludeEncrypted)
+        } catch {
+            inviteError = PiksAlbumSharing.inviteProblem(error, username: cleaned)
+        }
+    }
+
+    private func addRecipientFallback(username: String, includeEncrypted: Bool) async {
+        do {
+            let users = try await vm.container.api.searchShareableUsers(query: username)
+            guard let candidate = PiksAlbumSharing.exactMatch(users, username: username) else {
+                inviteError = PiksAlbumSharing.unknownName(username)
+                return
+            }
             var wrappedAsk: PiksCryptoEngine.RecipientWrappedAsk? = nil
-            if effectiveIncludeEncrypted, let pub = candidate.sharePublicKeyB64, !pub.isEmpty {
+            if includeEncrypted, let pub = candidate.sharePublicKeyB64, !pub.isEmpty {
                 let ask = try await ensureAlbumShareKey()
                 wrappedAsk = try PiksCryptoEngine.wrapAlbumShareKeyForRecipient(recipientPublicKeyB64: pub, albumShareKey: ask)
             }
@@ -564,14 +700,52 @@ public struct ShareAlbumSheet: View {
                 userId: candidate.id,
                 canUpload: newCanUpload,
                 allowDownload: newAllowDownload,
-                includeEncrypted: effectiveIncludeEncrypted,
+                includeEncrypted: includeEncrypted,
                 wrappedAsk: wrappedAsk
             )
-            if effectiveIncludeEncrypted { await syncOrRotateKeys(rotate: false) }
+            inviteUsername = ""
+            if includeEncrypted, vm.vault.isUnlocked() {
+                await syncOrRotateKeys(rotate: false, silentToast: true)
+            }
             await vm.loadAlbums()
-            vm.showToast("Shared with \(candidate.displayName)")
+            vm.showToast(PiksAlbumSharing.added(candidate.username))
         } catch {
-            vm.showToast("Share failed: \(error.localizedDescription)")
+            inviteError = PiksAlbumSharing.problem(error)
+        }
+    }
+
+    private func updateInvitation(
+        _ inv: PendingAlbumInvitation,
+        canUpload: Bool? = nil,
+        allowDownload: Bool? = nil,
+        includeEncrypted: Bool? = nil
+    ) async {
+        busy = true
+        defer { busy = false }
+        do {
+            details = try await vm.container.api.updateAlbumInvitation(
+                albumId: album.id,
+                invitationId: inv.id,
+                canUpload: canUpload,
+                allowDownload: allowDownload,
+                includeEncrypted: includeEncrypted
+            )
+            if includeEncrypted == true, vm.vault.isUnlocked() {
+                await syncOrRotateKeys(rotate: false, silentToast: true)
+            }
+        } catch {
+            vm.showToast(PiksAlbumSharing.problem(error))
+        }
+    }
+
+    private func cancelInvitation(_ inv: PendingAlbumInvitation) async {
+        busy = true
+        defer { busy = false }
+        do {
+            details = try await vm.container.api.cancelAlbumInvitation(albumId: album.id, invitationId: inv.id)
+            vm.showToast("Invitation cancelled")
+        } catch {
+            vm.showToast(PiksAlbumSharing.problem(error))
         }
     }
 
@@ -622,14 +796,20 @@ public struct ShareAlbumSheet: View {
     }
 
     private func createPublicLink() async {
+        let effectiveLinkEncrypted = encryptionRequired || linkIncludeEncrypted
+        let preNeedsKey = effectiveLinkEncrypted && (vm.vault.hasVault() || (details?.encryptedItemCount ?? 0) > 0)
+        if preNeedsKey && !vm.vault.isUnlocked() {
+            vm.showToast("Unlock your Vault to create an encrypted public link")
+            vm.handleVaultAction()
+            return
+        }
         busy = true
         defer { busy = false }
         do {
-            let effectiveLinkEncrypted = encryptionRequired || linkIncludeEncrypted
             var askForFragment: Data? = nil
-            if effectiveLinkEncrypted {
+            if preNeedsKey {
                 askForFragment = try await ensureAlbumShareKey()
-                await syncOrRotateKeys(rotate: false)
+                await syncOrRotateKeys(rotate: false, silentToast: true)
             }
             var expIso: String? = nil
             switch linkExpiryKey {
@@ -651,10 +831,27 @@ public struct ShareAlbumSheet: View {
                 includeEncrypted: effectiveLinkEncrypted
             )
             details = resp.shares
-            var url = "\(vm.container.api.baseUrl())/share/\(resp.link.token)"
-            if let ask = askForFragment {
-                url += "#k=\(PiksCryptoEngine.toBase64Url(ask))"
+            let needsKey = PiksAlbumSharing.linkNeedsKey(
+                resp.link,
+                encryptedItemCount: resp.shares.encryptedItemCount,
+                hasVault: vm.vault.hasVault()
+            )
+            if needsKey && askForFragment == nil {
+                guard vm.vault.isUnlocked() else {
+                    vm.showToast("Link created — unlock your Vault before copying so the encryption key is included")
+                    vm.handleVaultAction()
+                    await vm.loadAlbums()
+                    return
+                }
+                askForFragment = try await ensureAlbumShareKey()
+                await syncOrRotateKeys(rotate: false, silentToast: true)
             }
+            let keyB64Url = needsKey ? askForFragment.map { PiksCryptoEngine.toBase64Url($0) } : nil
+            let url = PiksAlbumSharing.publicLinkUrl(
+                baseUrl: vm.container.api.baseUrl(),
+                token: resp.link.token,
+                keyB64Url: keyB64Url
+            )
             latestCreatedUrl = url
             UIPasteboard.general.string = url
             linkLabel = ""
@@ -667,10 +864,31 @@ public struct ShareAlbumSheet: View {
     }
 
     private func resolvedPublicLinkURL(_ link: AlbumPublicLink) async -> URL? {
-        var url = "\(vm.container.api.baseUrl())/share/\(link.token)"
-        if link.includeEncrypted, let ask = await vm.vault.resolveAlbumShareKey(album: album) {
-            url += "#k=\(PiksCryptoEngine.toBase64Url(ask))"
+        let needsKey = PiksAlbumSharing.linkNeedsKey(
+            link,
+            encryptedItemCount: details?.encryptedItemCount ?? 0,
+            hasVault: vm.vault.hasVault()
+        )
+        var keyB64Url: String? = nil
+        if needsKey {
+            if let existing = await vm.vault.resolveAlbumShareKey(album: latestAlbum) {
+                keyB64Url = PiksCryptoEngine.toBase64Url(existing)
+            } else if vm.vault.isUnlocked() {
+                if let ensured = try? await ensureAlbumShareKey() {
+                    keyB64Url = PiksCryptoEngine.toBase64Url(ensured)
+                }
+            }
+            guard keyB64Url != nil else {
+                vm.showToast("Unlock your Vault to copy this encrypted share link")
+                vm.handleVaultAction()
+                return nil
+            }
         }
+        let url = PiksAlbumSharing.publicLinkUrl(
+            baseUrl: vm.container.api.baseUrl(),
+            token: link.token,
+            keyB64Url: keyB64Url
+        )
         return URL(string: url)
     }
 

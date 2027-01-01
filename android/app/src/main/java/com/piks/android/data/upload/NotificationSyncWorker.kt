@@ -13,8 +13,8 @@ import com.piks.android.data.api.ApiException
 import java.util.concurrent.TimeUnit
 
 /**
- * Periodic WorkManager job that checks for unread shared album chat messages/replies/reactions
- * even when Piks is backgrounded or closed, posting native Android system notifications.
+ * Periodic WorkManager job that checks for unread shared album chat messages/replies/reactions and album
+ * invitations even when Piks is backgrounded or closed, posting native Android system notifications.
  */
 class NotificationSyncWorker(
     appContext: Context,
@@ -40,6 +40,7 @@ class NotificationSyncWorker(
                     suppressForOpenChat = false,
                 )
             }
+            container.realtimeHub.invitations.onPendingCount(res.pendingInvitationCount)
         } catch (_: ApiException) {
             // Ignore 401/404 or server errors until next cycle
         } catch (_: Throwable) {

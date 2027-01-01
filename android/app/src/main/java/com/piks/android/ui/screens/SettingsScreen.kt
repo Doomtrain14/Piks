@@ -100,8 +100,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.ui.Alignment
@@ -239,6 +241,10 @@ fun SettingsScreen(
     onSetAppLockTimeout: (Int) -> Unit,
     onLockAppNow: () -> Unit,
     onUpdateProfile: (displayName: String?, encryptByDefault: Boolean?, autoLockMinutes: Int?) -> Unit,
+    onCheckUsernameAvailable: suspend (String) -> com.piks.android.data.api.UsernameAvailabilityResponse = {
+        com.piks.android.data.api.UsernameAvailabilityResponse(available = false, username = it)
+    },
+    onUpdateUsername: suspend (String) -> Result<UserProfile> = { Result.failure(IllegalStateException("Unavailable")) },
     onChangePassword: (current: String, newPw: String, onSuccess: () -> Unit) -> Unit,
     onOpenVaultSetup: () -> Unit,
     onOpenVaultUnlock: () -> Unit,
@@ -290,6 +296,7 @@ fun SettingsScreen(
     var showMessageNotificationsSheet by remember { mutableStateOf(false) }
     var pinDialogMode by remember { mutableStateOf<PinDialogMode?>(null) }
     var showEditProfileDialog by remember { mutableStateOf(false) }
+    var showChangeUsernameDialog by remember { mutableStateOf(false) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showCustomAccentDialog by remember { mutableStateOf(false) }
@@ -448,10 +455,62 @@ fun SettingsScreen(
                                 SettingsStatusBadge("ADMIN", c.accentInk, c.accentSoft)
                             }
                         }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "@${user.username}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(c.surfaceSubtle)
+                                    .border(1.dp, c.border, RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("Piks username", "@${user.username}"))
+                                        onShowToast("Copied @${user.username}")
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "Copy",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.ink,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            if (user.canChangeUsername) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(c.accentSoft)
+                                        .border(1.dp, c.accent.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+                                        .clickable { showChangeUsernameDialog = true }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = if (user.needsUsername) "Choose" else "Change",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.accentInk,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            text = "@${user.username}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.muted,
+                            text = if (!user.canChangeUsername && !user.usernameChangedAt.isNullOrBlank()) {
+                                "Others invite you with this handle · one-time change used"
+                            } else {
+                                "Others invite you to albums with this username"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.subtle,
                         )
                     }
                     Icon(
@@ -1374,6 +1433,122 @@ fun SettingsScreen(
                 Spacer(Modifier.height(12.dp))
             }
         }
+    }
+
+    if (showChangeUsernameDialog) {
+        val usernameScope = rememberCoroutineScope()
+        var draft by remember { mutableStateOf(user.username) }
+        var checking by remember { mutableStateOf(false) }
+        var avail by remember { mutableStateOf<com.piks.android.data.api.UsernameAvailabilityResponse?>(null) }
+        var saving by remember { mutableStateOf(false) }
+        var errorMsg by remember { mutableStateOf<String?>(null) }
+        val cleaned = cleanUsernameDraft(draft)
+        val formatValid = PIKS_USERNAME_REGEX.matches(cleaned)
+
+        LaunchedEffect(cleaned) {
+            errorMsg = null
+            if (cleaned.isEmpty() || !formatValid || (!user.needsUsername && cleaned == user.username)) {
+                avail = null
+                checking = false
+                return@LaunchedEffect
+            }
+            checking = true
+            kotlinx.coroutines.delay(260L)
+            avail = runCatching { onCheckUsernameAvailable(cleaned) }.getOrNull()
+            checking = false
+        }
+        val availForCurrent = avail?.takeIf { it.username.equals(cleaned, ignoreCase = true) }
+
+        AlertDialog(
+            onDismissRequest = { if (!saving) showChangeUsernameDialog = false },
+            containerColor = c.surface,
+            title = {
+                Text(
+                    if (user.needsUsername) "Choose Username" else "Change Username",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = c.ink,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (user.needsUsername) {
+                            "Pick the @username others will use to invite you to shared albums."
+                        } else {
+                            "You can only change your username once. Anyone inviting you to an album will use your new @username."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                    PiksTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        label = "New username",
+                        placeholder = "e.g. maria.s",
+                        enabled = !saving,
+                    )
+                    when {
+                        cleaned.isEmpty() -> Text(
+                            "3–32 characters: letters, numbers, dots, hyphens or underscores.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.subtle,
+                        )
+                        !formatValid -> Text(
+                            "3–32 characters starting with a letter or number.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.danger,
+                        )
+                        !user.needsUsername && cleaned == user.username -> Text(
+                            "Enter a different username to change it.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.subtle,
+                        )
+                        checking -> Text("Checking @$cleaned…", style = MaterialTheme.typography.labelSmall, color = c.muted)
+                        availForCurrent?.available == true -> Text(
+                            "@$cleaned is available",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.success,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        availForCurrent != null && !availForCurrent.available -> Text(
+                            availForCurrent.message ?: "That username is already taken.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.danger,
+                        )
+                    }
+                    if (!errorMsg.isNullOrBlank()) {
+                        Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = c.danger)
+                    }
+                }
+            },
+            confirmButton = {
+                PiksPrimaryButton(
+                    text = if (saving) "Saving…" else "Save",
+                    enabled = !saving &&
+                        formatValid &&
+                        (user.needsUsername || cleaned != user.username) &&
+                        (availForCurrent == null || availForCurrent.available),
+                    onClick = {
+                        usernameScope.launch {
+                            saving = true
+                            errorMsg = null
+                            onUpdateUsername(cleaned).onSuccess { updated ->
+                                showChangeUsernameDialog = false
+                                onShowToast("Username updated to @${updated.username}")
+                            }.onFailure { err ->
+                                errorMsg = err.message ?: "Could not update username"
+                            }
+                            saving = false
+                        }
+                    },
+                )
+            },
+            dismissButton = {
+                TextButton(enabled = !saving, onClick = { showChangeUsernameDialog = false }) {
+                    Text("Cancel", color = c.muted)
+                }
+            },
+        )
     }
 
     if (showCacheSheet) {

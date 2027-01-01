@@ -1790,9 +1790,14 @@ private struct LibraryDuplicatesSubView: View {
     @State private var groups: [DuplicateGroupUI] = []
     @State private var selectedIds = Set<String>()
     @State private var trashing = false
+    @State private var confirmTrash = false
 
     private var selectedBytes: Int64 {
         groups.flatMap(\.items).filter { selectedIds.contains($0.id) }.reduce(0) { $0 + $1.effectiveSizeBytes }
+    }
+
+    private var hasSimilarGroups: Bool {
+        groups.contains { $0.reason != "exact" }
     }
 
     var body: some View {
@@ -1816,13 +1821,8 @@ private struct LibraryDuplicatesSubView: View {
                 Spacer()
                 if !selectedIds.isEmpty {
                     Button {
-                        Task {
-                            trashing = true
-                            if await vm.trashMediaIdsFromLibrary(Array(selectedIds)) {
-                                await rescan()
-                            }
-                            trashing = false
-                        }
+                        PiksHaptics.tap()
+                        confirmTrash = true
                     } label: {
                         Text("Trash \(selectedIds.count)")
                             .font(.piks(12, weight: .bold))
@@ -1845,8 +1845,13 @@ private struct LibraryDuplicatesSubView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if !loading && hasSimilarGroups {
+                        Text("Only exact duplicates are selected automatically. Visually similar photos are left unselected so you can review them first.")
+                            .font(.piks(.caption))
+                            .foregroundStyle(c.muted)
+                    }
                     if !selectedIds.isEmpty {
-                        Text("Selected \(selectedIds.count) duplicates · Reclaim \(FormatUtils.formatBytes(selectedBytes))")
+                        Text("Selected \(selectedIds.count) items · Reclaim \(FormatUtils.formatBytes(selectedBytes))")
                             .font(.piks(.caption, weight: .semibold))
                             .foregroundStyle(c.muted)
                     }
@@ -1879,15 +1884,16 @@ private struct LibraryDuplicatesSubView: View {
                         .overlay(RoundedRectangle(cornerRadius: 16).stroke(c.border, lineWidth: 1))
                     } else {
                         ForEach(groups) { group in
+                            let isExact = group.reason == "exact"
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    Text("\(group.items.count) similar items")
+                                    Text(isExact ? "\(group.items.count) exact copies" : "\(group.items.count) similar items")
                                         .font(.piks(.footnote, weight: .bold))
                                         .foregroundStyle(c.ink)
                                     Spacer()
-                                    Text(group.reason == "exact" ? "Exact match" : "\(Int((group.similarity * 100).rounded()))% AI match")
+                                    Text(isExact ? "Exact duplicate" : "Similar · \(Int((group.similarity * 100).rounded()))% — review")
                                         .font(.piks(.caption2, weight: .semibold))
-                                        .foregroundStyle(c.accentInk)
+                                        .foregroundStyle(isExact ? c.success : c.warning)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
                                         .background(c.accentSoft)
@@ -1958,13 +1964,29 @@ private struct LibraryDuplicatesSubView: View {
             .background(c.canvas)
         }
         .task { await rescan() }
+        .alert("Move duplicates to Trash?", isPresented: $confirmTrash) {
+            Button("Cancel", role: .cancel) {}
+            Button("Move to Trash", role: .destructive) {
+                Task {
+                    trashing = true
+                    if await vm.trashMediaIdsFromLibrary(Array(selectedIds)) {
+                        await rescan()
+                    }
+                    trashing = false
+                }
+            }
+        } message: {
+            Text("Move \(selectedIds.count) selected \(selectedIds.count == 1 ? "item" : "items") (\(FormatUtils.formatBytes(selectedBytes))) to Trash? You can restore them from Trash later.")
+        }
     }
 
     private func rescan() async {
         loading = true
         let found = await vm.container.faceClustering.scanDuplicates(knownItems: knownMedia)
         groups = found
-        selectedIds = Set(found.flatMap { $0.items.dropFirst().map(\.id) })
+        // Safety: ONLY pre-select verified exact duplicates (byte-identical hashes).
+        // Visually similar AI/FeaturePrint matches stay unchecked for manual review!
+        selectedIds = Set(found.filter { $0.reason == "exact" }.flatMap { $0.items.dropFirst().map(\.id) })
         loading = false
     }
 }

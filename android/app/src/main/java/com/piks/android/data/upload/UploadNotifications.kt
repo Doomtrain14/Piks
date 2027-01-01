@@ -15,7 +15,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.ForegroundInfo
 import com.piks.android.PiksActivity
+import com.piks.android.data.PiksAlbumSharing
 import com.piks.android.data.api.AlbumActivityNotification
+import com.piks.android.data.api.AlbumInvitation
+import com.piks.android.data.api.RealtimeServerEvent
 
 object UploadNotifications {
     const val CHANNEL_PROGRESS = "piks_upload_progress"
@@ -31,6 +34,8 @@ object UploadNotifications {
     const val NOTIFICATION_ID_DOWNLOAD_SUMMARY = 4205
     const val NOTIFICATION_ID_LISTENER = 4206
     const val NOTIFICATION_ID_TEST = 4207
+    const val NOTIFICATION_ID_INVITATION = 4208
+    const val NOTIFICATION_ID_JOINED = 4209
     const val NOTIFICATION_ID_CHAT_BASE = 4300
 
     fun ensureChannels(context: Context) {
@@ -66,7 +71,7 @@ object UploadNotifications {
             "Shared Album Messages",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Notifications when members comment, reply, or react in shared albums"
+            description = "Notifications when members comment, reply, or react in shared albums, or someone invites you to one"
         }
 
         val monitorChannel = NotificationChannel(
@@ -417,6 +422,88 @@ object UploadNotifications {
         )
         if (!posted) unmarkSeen(context, notif.id)
         return posted
+    }
+
+    private fun invitationTag(id: String) = "invitation:$id"
+
+    /** Announces an invitation once, no matter whether the live connection or a check found it. */
+    fun deliverInvitation(context: Context, invitation: AlbumInvitation, alreadyOnScreen: Boolean) {
+        val tag = invitationTag(invitation.id)
+        if (alreadyOnScreen) {
+            markSeenIfNew(context, tag)
+            return
+        }
+        if (!canPostNotifications(context) || !markSeenIfNew(context, tag)) return
+        val posted = notifySharing(
+            context = context,
+            tag = tag,
+            id = NOTIFICATION_ID_INVITATION,
+            title = PiksAlbumSharing.invitationTitle(invitation),
+            text = "Open Piks to accept or decline.",
+        ) { putExtra("open_invitations", true) }
+        if (!posted) unmarkSeen(context, tag)
+    }
+
+    fun cancelInvitation(context: Context, id: String) {
+        NotificationManagerCompat.from(context).cancel(invitationTag(id), NOTIFICATION_ID_INVITATION)
+    }
+
+    fun keepOnlyInvitations(context: Context, ids: Set<String>) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val wanted = ids.mapTo(mutableSetOf(), ::invitationTag)
+        manager.activeNotifications
+            .filter { it.id == NOTIFICATION_ID_INVITATION && it.tag !in wanted }
+            .forEach { manager.cancel(it.tag, it.id) }
+    }
+
+    /** Tells the owner that someone accepted. In the foreground the app shows this itself. */
+    fun notifyJoined(context: Context, event: RealtimeServerEvent) {
+        val albumId = event.albumId ?: return
+        if (!canPostNotifications(context)) return
+        notifySharing(
+            context = context,
+            tag = "joined:${event.invitationId}",
+            id = NOTIFICATION_ID_JOINED,
+            title = PiksAlbumSharing.joined(event.displayName.orEmpty(), event.albumName.orEmpty()),
+            text = "They accepted your invitation.",
+        ) { putExtra("open_album_id", albumId) }
+    }
+
+    private fun notifySharing(
+        context: Context,
+        tag: String,
+        id: Int,
+        title: String,
+        text: String,
+        extras: Intent.() -> Unit,
+    ): Boolean {
+        ensureChannels(context)
+        val openIntent = PendingIntent.getActivity(
+            context,
+            tag.hashCode(),
+            Intent(context, PiksActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                extras()
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_SOCIAL)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().setBigContentTitle(title).bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+        return try {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(tag, id, notification)
+            true
+        } catch (_: SecurityException) {
+            false
+        }
     }
 
     /** Posts a local notification used by Settings → Message Notifications → Send test. */

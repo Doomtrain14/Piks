@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import PhotosUI
 import PiksCore
 
@@ -30,6 +31,14 @@ public struct SettingsScreen: View {
     @State private var currentPw = ""
     @State private var newPw = ""
     @State private var pwError: String? = nil
+
+    // One-time change username sheet
+    @State private var showChangeUsername = false
+    @State private var newUsername = ""
+    @State private var usernameCheck: UsernameAvailabilityResponse? = nil
+    @State private var usernameChecking = false
+    @State private var usernameSaving = false
+    @State private var usernameError: String? = nil
 
     // App Lock PIN sheet (setup, change with current PIN check, or disable with current PIN check)
     private enum PinSheetMode: Identifiable {
@@ -143,6 +152,7 @@ public struct SettingsScreen: View {
         }) { freeUpSpaceSheet }
         .sheet(isPresented: $showFolderStructureSheet) { folderStructureSheet }
         .sheet(isPresented: $showChangePassword) { changePasswordSheet }
+        .sheet(isPresented: $showChangeUsername) { changeUsernameSheet }
         .sheet(item: $pinSheetMode) { mode in pinActionSheet(mode: mode) }
         .sheet(isPresented: $showDiagnostics) { diagnosticsSheet }
         .sheet(isPresented: $showGridSheet) { photoGridSheet }
@@ -236,6 +246,54 @@ public struct SettingsScreen: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                // Username copy pill + one-time change action
+                HStack(spacing: 8) {
+                    Text("@\(u.username)")
+                        .font(.piks(12.5, weight: .semibold))
+                        .foregroundStyle(c.ink)
+                        .lineLimit(1)
+                    Spacer()
+                    Button {
+                        PiksHaptics.tap()
+                        UIPasteboard.general.string = "@\(u.username)"
+                        vm.showToast("Copied @\(u.username)")
+                    } label: {
+                        Label("Copy", systemImage: "doc.on.doc")
+                            .font(.piks(12, weight: .semibold))
+                            .foregroundStyle(c.accentInk)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(c.accentSoft)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    if u.canChangeUsername {
+                        Button {
+                            PiksHaptics.tap()
+                            newUsername = u.username
+                            usernameCheck = nil
+                            usernameError = nil
+                            showChangeUsername = true
+                        } label: {
+                            Text("Change")
+                                .font(.piks(12, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(c.surfaceSubtle)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(c.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text("Changed once")
+                            .font(.piks(11.5))
+                            .foregroundStyle(c.subtle)
+                    }
+                }
+                .padding(.top, 2)
 
                 // Cloud Storage progress bar
                 let quotaFraction: Double? = u.quotaBytes > 0
@@ -1853,6 +1911,105 @@ public struct SettingsScreen: View {
     }
 
     // MARK: - Sheets
+
+    private var changeUsernameSheet: some View {
+        let cleaned = PiksAlbumSharing.cleanUsername(newUsername)
+        let current = vm.user?.username.lowercased() ?? ""
+        let unchanged = cleaned == current
+        return NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 4) {
+                        Text("@")
+                            .font(.piks(15, weight: .semibold))
+                            .foregroundStyle(c.muted)
+                        TextField("New username", text: $newUsername)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .onChange(of: newUsername) { _, val in
+                                usernameError = nil
+                                usernameCheck = nil
+                                let cVal = PiksAlbumSharing.cleanUsername(val)
+                                guard cVal.count >= 3, cVal != current else { return }
+                                usernameChecking = true
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 250_000_000)
+                                    guard PiksAlbumSharing.cleanUsername(newUsername) == cVal else { return }
+                                    let res = await vm.checkUsernameAvailable(cVal)
+                                    if PiksAlbumSharing.cleanUsername(newUsername) == cVal {
+                                        usernameCheck = res
+                                        usernameChecking = false
+                                    }
+                                }
+                            }
+                    }
+
+                    if usernameChecking {
+                        Text("Checking availability…")
+                            .font(.piks(.caption))
+                            .foregroundStyle(c.muted)
+                    } else if let check = usernameCheck, !unchanged {
+                        if check.available {
+                            Label("@\(check.username) is available", systemImage: "checkmark.circle.fill")
+                                .font(.piks(.caption, weight: .medium))
+                                .foregroundStyle(c.success)
+                        } else {
+                            Text(check.message ?? "That username is not available.")
+                                .font(.piks(.caption, weight: .medium))
+                                .foregroundStyle(c.danger)
+                        }
+                    }
+
+                    if let usernameError {
+                        Text(usernameError)
+                            .font(.piks(.caption, weight: .medium))
+                            .foregroundStyle(c.danger)
+                    }
+                } header: {
+                    Text("Change username")
+                } footer: {
+                    Text("You can only change your username once. Anyone inviting you to an album will use your new @username.")
+                }
+
+                Section {
+                    Button {
+                        PiksHaptics.tap()
+                        Task {
+                            usernameSaving = true
+                            usernameError = nil
+                            let err = await vm.updateUsername(cleaned)
+                            usernameSaving = false
+                            if let err {
+                                usernameError = err
+                            } else {
+                                showChangeUsername = false
+                                vm.showToast("Username changed to @\(cleaned)")
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if usernameSaving {
+                                ProgressView()
+                            } else {
+                                Text("Save Username").font(.piks(14, weight: .semibold))
+                            }
+                            Spacer()
+                        }
+                    }
+                    .disabled(usernameSaving || cleaned.count < 3 || unchanged || usernameCheck?.available == false)
+                }
+            }
+            .navigationTitle("Change Username")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showChangeUsername = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
 
     private var changePasswordSheet: some View {
         NavigationStack {

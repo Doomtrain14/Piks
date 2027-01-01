@@ -1,0 +1,59 @@
+import XCTest
+@testable import PiksCore
+
+final class PiksAlbumSharingTests: XCTestCase {
+    func testCleanUsernameAndPublicLinkUrl() {
+        XCTAssertEqual(PiksAlbumSharing.cleanUsername("  @Maria.S "), "maria.s")
+        XCTAssertTrue(PiksAlbumSharing.isValidUsernameFormat("maria.s"))
+        XCTAssertFalse(PiksAlbumSharing.isValidUsernameFormat("ab"))
+        XCTAssertFalse(PiksAlbumSharing.isValidUsernameFormat(".leadingdot"))
+        XCTAssertEqual(
+            PiksAlbumSharing.publicLinkUrl(baseUrl: "https://piks.example.com/", token: "tok123", keyB64Url: "abcKey"),
+            "https://piks.example.com/s/tok123#k=abcKey"
+        )
+        XCTAssertEqual(
+            PiksAlbumSharing.publicLinkUrl(baseUrl: "https://piks.example.com", token: "tok123", keyB64Url: nil),
+            "https://piks.example.com/s/tok123"
+        )
+    }
+
+    func testLinkNeedsKeyForEncryptedLinksEvenWhenAlbumIsEmpty() {
+        let link = AlbumPublicLink(
+            id: "l1",
+            albumId: "a1",
+            token: "tok",
+            label: "",
+            hasPassword: false,
+            expiresAt: nil,
+            allowDownload: true,
+            includeEncrypted: true,
+            isActive: true,
+            createdAt: "",
+            updatedAt: ""
+        )
+        XCTAssertTrue(PiksAlbumSharing.linkNeedsKey(link, encryptedItemCount: 0, hasVault: true))
+        XCTAssertTrue(PiksAlbumSharing.linkNeedsKey(link, encryptedItemCount: 2, hasVault: false))
+    }
+
+    func testIncludesPendingInvitationsInKeyTargets() {
+        let details = AlbumShareDetails(
+            albumId: "a1",
+            askVersion: 1,
+            encryptedItemCount: 2,
+            wrappedItemCount: 2,
+            recipients: [],
+            pendingInvitations: [
+                PendingAlbumInvitation(
+                    id: "inv1",
+                    userId: "u2",
+                    username: "bob",
+                    sharePublicKeyB64: "pub2",
+                    includeEncrypted: true,
+                    hasWrappedKey: false
+                ),
+            ]
+        )
+        XCTAssertEqual(PiksAlbumSharing.keyTargets(details, rotate: false).map(\.userId), ["u2"])
+        XCTAssertTrue(PiksAlbumSharing.keysMissing(details))
+    }
+}

@@ -30,6 +30,9 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
     public let authKdfSaltB64: String?
     public let hasPassword: Bool
     public let requireEncryption: Bool
+    public let needsUsername: Bool
+    public let canChangeUsername: Bool
+    public let usernameChangedAt: String?
     public let isDisabled: Bool
     public let hideFromShareSearch: Bool
     public let setupWizardCompleted: Bool?
@@ -70,6 +73,9 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         authKdfSaltB64: String? = nil,
         hasPassword: Bool = true,
         requireEncryption: Bool = true,
+        needsUsername: Bool = false,
+        canChangeUsername: Bool = false,
+        usernameChangedAt: String? = nil,
         isDisabled: Bool = false,
         hideFromShareSearch: Bool = false,
         setupWizardCompleted: Bool? = nil,
@@ -107,6 +113,9 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         self.authKdfSaltB64 = authKdfSaltB64
         self.hasPassword = hasPassword
         self.requireEncryption = requireEncryption
+        self.needsUsername = needsUsername
+        self.canChangeUsername = canChangeUsername
+        self.usernameChangedAt = usernameChangedAt
         self.isDisabled = isDisabled
         self.hideFromShareSearch = hideFromShareSearch
         self.setupWizardCompleted = setupWizardCompleted
@@ -123,6 +132,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         case autoLockMinutes, themePreference, accentColor, gridDensity, albumGridColumns, gridAspect
         case gridSpacing, roundedGridCorners, mapTheme, hasAvatar, avatarUpdatedAt
         case hasVault, authKeyVersion, authKdfSaltB64, hasPassword, requireEncryption
+        case needsUsername, canChangeUsername, usernameChangedAt
         case isDisabled, hideFromShareSearch, setupWizardCompleted, subscriptionTier, adminGrantedQuotaBytes, createdAt
         case trashCount, trashSizeBytes, trashRetentionDays
     }
@@ -157,6 +167,9 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         authKdfSaltB64 = try c.decodeIfPresent(String.self, forKey: .authKdfSaltB64)
         hasPassword = try c.decodeIfPresent(Bool.self, forKey: .hasPassword) ?? true
         requireEncryption = try c.decodeIfPresent(Bool.self, forKey: .requireEncryption) ?? true
+        needsUsername = try c.decodeIfPresent(Bool.self, forKey: .needsUsername) ?? false
+        canChangeUsername = try c.decodeIfPresent(Bool.self, forKey: .canChangeUsername) ?? false
+        usernameChangedAt = try c.decodeIfPresent(String.self, forKey: .usernameChangedAt)
         isDisabled = try c.decodeIfPresent(Bool.self, forKey: .isDisabled) ?? false
         hideFromShareSearch = try c.decodeIfPresent(Bool.self, forKey: .hideFromShareSearch) ?? false
         setupWizardCompleted = try c.decodeIfPresent(Bool.self, forKey: .setupWizardCompleted)
@@ -727,6 +740,7 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
     public let askVersion: Int
     public let needsKeySync: Bool
     public let recipientWrappedAsk: WrappedAlbumShareKey?
+    public let awaitingKeys: Bool
     public let sharedMembers: [AlbumMemberAvatar]
 
     public init(
@@ -755,6 +769,7 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
         askVersion: Int = 0,
         needsKeySync: Bool = false,
         recipientWrappedAsk: WrappedAlbumShareKey? = nil,
+        awaitingKeys: Bool = false,
         sharedMembers: [AlbumMemberAvatar] = []
     ) {
         self.id = id
@@ -782,6 +797,7 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
         self.askVersion = askVersion
         self.needsKeySync = needsKeySync
         self.recipientWrappedAsk = recipientWrappedAsk
+        self.awaitingKeys = awaitingKeys
         self.sharedMembers = sharedMembers
     }
 
@@ -789,7 +805,7 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
         case id, name, description, coverMediaId, coverIsEncrypted, itemCount, createdAt, updatedAt
         case isShared, shareCount, hasPublicLink, isSharedWithMe, ownerId, ownerUsername
         case ownerDisplayName, ownerHasAvatar, ownerAvatarUpdatedAt, canUpload, allowDownload, includeEncrypted, ownerWrappedAskB64
-        case ownerAskIvB64, askVersion, needsKeySync, recipientWrappedAsk, sharedMembers
+        case ownerAskIvB64, askVersion, needsKeySync, recipientWrappedAsk, awaitingKeys, sharedMembers
     }
 
     public init(from decoder: Decoder) throws {
@@ -819,7 +835,165 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
         askVersion = try c.decodeIfPresent(Int.self, forKey: .askVersion) ?? 0
         needsKeySync = try c.decodeIfPresent(Bool.self, forKey: .needsKeySync) ?? false
         recipientWrappedAsk = try c.decodeIfPresent(WrappedAlbumShareKey.self, forKey: .recipientWrappedAsk)
+        awaitingKeys = try c.decodeIfPresent(Bool.self, forKey: .awaitingKeys) ?? false
         sharedMembers = try c.decodeIfPresent([AlbumMemberAvatar].self, forKey: .sharedMembers) ?? []
+    }
+}
+
+public struct AlbumInviter: Codable, Equatable, Sendable {
+    public let userId: String
+    public let username: String
+    public let displayName: String
+    public let hasAvatar: Bool
+    public let avatarUpdatedAt: String?
+
+    public var name: String {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "@\(username)" : trimmed
+    }
+
+    public init(
+        userId: String,
+        username: String,
+        displayName: String = "",
+        hasAvatar: Bool = false,
+        avatarUpdatedAt: String? = nil
+    ) {
+        self.userId = userId
+        self.username = username
+        self.displayName = displayName
+        self.hasAvatar = hasAvatar
+        self.avatarUpdatedAt = avatarUpdatedAt
+    }
+
+    enum CodingKeys: String, CodingKey { case userId, username, displayName, hasAvatar, avatarUpdatedAt }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        userId = try c.decode(String.self, forKey: .userId)
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        hasAvatar = try c.decodeIfPresent(Bool.self, forKey: .hasAvatar) ?? false
+        avatarUpdatedAt = try c.decodeIfPresent(String.self, forKey: .avatarUpdatedAt)
+    }
+}
+
+public struct AlbumInvitation: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let albumName: String
+    public let inviter: AlbumInviter
+    public let canUpload: Bool
+    public let allowDownload: Bool
+    public let includeEncrypted: Bool
+    public let createdAt: String
+
+    public init(
+        id: String,
+        albumName: String,
+        inviter: AlbumInviter,
+        canUpload: Bool = false,
+        allowDownload: Bool = true,
+        includeEncrypted: Bool = false,
+        createdAt: String = ""
+    ) {
+        self.id = id
+        self.albumName = albumName
+        self.inviter = inviter
+        self.canUpload = canUpload
+        self.allowDownload = allowDownload
+        self.includeEncrypted = includeEncrypted
+        self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey { case id, albumName, inviter, canUpload, allowDownload, includeEncrypted, createdAt }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        albumName = try c.decodeIfPresent(String.self, forKey: .albumName) ?? ""
+        inviter = try c.decode(AlbumInviter.self, forKey: .inviter)
+        canUpload = try c.decodeIfPresent(Bool.self, forKey: .canUpload) ?? false
+        allowDownload = try c.decodeIfPresent(Bool.self, forKey: .allowDownload) ?? true
+        includeEncrypted = try c.decodeIfPresent(Bool.self, forKey: .includeEncrypted) ?? false
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+}
+
+public struct PendingAlbumInvitation: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let userId: String
+    public let username: String
+    public let sharePublicKeyB64: String?
+    public let canUpload: Bool
+    public let allowDownload: Bool
+    public let includeEncrypted: Bool
+    public let hasWrappedKey: Bool
+    public let createdAt: String
+    public let updatedAt: String
+
+    public init(
+        id: String,
+        userId: String,
+        username: String,
+        sharePublicKeyB64: String? = nil,
+        canUpload: Bool = false,
+        allowDownload: Bool = true,
+        includeEncrypted: Bool = false,
+        hasWrappedKey: Bool = false,
+        createdAt: String = "",
+        updatedAt: String = ""
+    ) {
+        self.id = id
+        self.userId = userId
+        self.username = username
+        self.sharePublicKeyB64 = sharePublicKeyB64
+        self.canUpload = canUpload
+        self.allowDownload = allowDownload
+        self.includeEncrypted = includeEncrypted
+        self.hasWrappedKey = hasWrappedKey
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, userId, username, sharePublicKeyB64, canUpload, allowDownload, includeEncrypted, hasWrappedKey, createdAt, updatedAt
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        userId = try c.decode(String.self, forKey: .userId)
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        sharePublicKeyB64 = try c.decodeIfPresent(String.self, forKey: .sharePublicKeyB64)
+        canUpload = try c.decodeIfPresent(Bool.self, forKey: .canUpload) ?? false
+        allowDownload = try c.decodeIfPresent(Bool.self, forKey: .allowDownload) ?? true
+        includeEncrypted = try c.decodeIfPresent(Bool.self, forKey: .includeEncrypted) ?? false
+        hasWrappedKey = try c.decodeIfPresent(Bool.self, forKey: .hasWrappedKey) ?? false
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+}
+
+public struct UsernameAvailabilityResponse: Codable, Equatable, Sendable {
+    public let available: Bool
+    public let username: String
+    public let isCurrent: Bool
+    public let reason: String?
+    public let message: String?
+
+    public init(available: Bool, username: String, isCurrent: Bool = false, reason: String? = nil, message: String? = nil) {
+        self.available = available
+        self.username = username
+        self.isCurrent = isCurrent
+        self.reason = reason
+        self.message = message
+    }
+
+    enum CodingKeys: String, CodingKey { case available, username, isCurrent, reason, message }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? false
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        isCurrent = try c.decodeIfPresent(Bool.self, forKey: .isCurrent) ?? false
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        message = try c.decodeIfPresent(String.self, forKey: .message)
     }
 }
 
@@ -906,6 +1080,32 @@ public struct AlbumPublicLink: Codable, Equatable, Sendable, Identifiable {
     public let createdAt: String
     public let updatedAt: String
 
+    public init(
+        id: String,
+        albumId: String,
+        token: String,
+        label: String = "",
+        hasPassword: Bool = false,
+        expiresAt: String? = nil,
+        allowDownload: Bool = true,
+        includeEncrypted: Bool = false,
+        isActive: Bool = true,
+        createdAt: String = "",
+        updatedAt: String = ""
+    ) {
+        self.id = id
+        self.albumId = albumId
+        self.token = token
+        self.label = label
+        self.hasPassword = hasPassword
+        self.expiresAt = expiresAt
+        self.allowDownload = allowDownload
+        self.includeEncrypted = includeEncrypted
+        self.isActive = isActive
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, albumId, token, label, hasPassword, expiresAt, allowDownload
         case includeEncrypted, isActive, createdAt, updatedAt
@@ -935,11 +1135,34 @@ public struct AlbumShareDetails: Codable, Equatable, Sendable {
     public let encryptedItemCount: Int
     public let wrappedItemCount: Int
     public let recipients: [AlbumShareRecipient]
+    public let pendingInvitations: [PendingAlbumInvitation]?
     public let publicLinks: [AlbumPublicLink]
+
+    public init(
+        albumId: String,
+        ownerWrappedAskB64: String? = nil,
+        ownerAskIvB64: String? = nil,
+        askVersion: Int = 0,
+        encryptedItemCount: Int = 0,
+        wrappedItemCount: Int = 0,
+        recipients: [AlbumShareRecipient] = [],
+        pendingInvitations: [PendingAlbumInvitation]? = nil,
+        publicLinks: [AlbumPublicLink] = []
+    ) {
+        self.albumId = albumId
+        self.ownerWrappedAskB64 = ownerWrappedAskB64
+        self.ownerAskIvB64 = ownerAskIvB64
+        self.askVersion = askVersion
+        self.encryptedItemCount = encryptedItemCount
+        self.wrappedItemCount = wrappedItemCount
+        self.recipients = recipients
+        self.pendingInvitations = pendingInvitations
+        self.publicLinks = publicLinks
+    }
 
     enum CodingKeys: String, CodingKey {
         case albumId, ownerWrappedAskB64, ownerAskIvB64, askVersion
-        case encryptedItemCount, wrappedItemCount, recipients, publicLinks
+        case encryptedItemCount, wrappedItemCount, recipients, pendingInvitations, publicLinks
     }
 
     public init(from decoder: Decoder) throws {
@@ -951,7 +1174,22 @@ public struct AlbumShareDetails: Codable, Equatable, Sendable {
         encryptedItemCount = try c.decodeIfPresent(Int.self, forKey: .encryptedItemCount) ?? 0
         wrappedItemCount = try c.decodeIfPresent(Int.self, forKey: .wrappedItemCount) ?? 0
         recipients = try c.decodeIfPresent([AlbumShareRecipient].self, forKey: .recipients) ?? []
+        pendingInvitations = try c.decodeIfPresent([PendingAlbumInvitation].self, forKey: .pendingInvitations)
         publicLinks = try c.decodeIfPresent([AlbumPublicLink].self, forKey: .publicLinks) ?? []
+    }
+}
+
+public struct InviteToAlbumResponse: Codable, Sendable {
+    public let invitation: PendingAlbumInvitation
+    public let shares: AlbumShareDetails
+}
+
+public struct AlbumInvitationsResponse: Codable, Sendable {
+    public let invitations: [AlbumInvitation]
+    enum CodingKeys: String, CodingKey { case invitations }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        invitations = try c.decodeIfPresent([AlbumInvitation].self, forKey: .invitations) ?? []
     }
 }
 
@@ -1575,6 +1813,8 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
     public let defaultUserQuotaBytes: Int64
     public let requireEncryption: Bool
     public let supportsAccountDeletion: Bool
+    public let supportsAlbumInvitations: Bool
+    public let supportsUsernameChange: Bool
     public let plans: [CloudSubscriptionPlan]
 
     public var effectiveFreeQuotaBytes: Int64 {
@@ -1611,7 +1851,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case needsSetup, allowRegistration, cloudMode, oauthProviders, appleServiceId, googleClientId, googleIosClientId, freeQuotaBytes, defaultUserQuotaBytes, requireEncryption, supportsAccountDeletion, plans
+        case needsSetup, allowRegistration, cloudMode, oauthProviders, appleServiceId, googleClientId, googleIosClientId, freeQuotaBytes, defaultUserQuotaBytes, requireEncryption, supportsAccountDeletion, supportsAlbumInvitations, supportsUsernameChange, plans
     }
 
     public init(
@@ -1626,6 +1866,8 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         defaultUserQuotaBytes: Int64 = 0,
         requireEncryption: Bool = true,
         supportsAccountDeletion: Bool = false,
+        supportsAlbumInvitations: Bool = false,
+        supportsUsernameChange: Bool = false,
         plans: [CloudSubscriptionPlan] = []
     ) {
         self.needsSetup = needsSetup
@@ -1639,6 +1881,8 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         self.defaultUserQuotaBytes = defaultUserQuotaBytes
         self.requireEncryption = requireEncryption
         self.supportsAccountDeletion = supportsAccountDeletion
+        self.supportsAlbumInvitations = supportsAlbumInvitations
+        self.supportsUsernameChange = supportsUsernameChange
         self.plans = plans
     }
 
@@ -1655,6 +1899,8 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         defaultUserQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .defaultUserQuotaBytes) ?? 0
         requireEncryption = try c.decodeIfPresent(Bool.self, forKey: .requireEncryption) ?? true
         supportsAccountDeletion = try c.decodeIfPresent(Bool.self, forKey: .supportsAccountDeletion) ?? false
+        supportsAlbumInvitations = try c.decodeIfPresent(Bool.self, forKey: .supportsAlbumInvitations) ?? false
+        supportsUsernameChange = try c.decodeIfPresent(Bool.self, forKey: .supportsUsernameChange) ?? false
         plans = try c.decodeIfPresent([CloudSubscriptionPlan].self, forKey: .plans) ?? []
     }
 }
@@ -1892,6 +2138,8 @@ public struct ApiErrorBody: Codable, Sendable {
     public let message: String?
     public let code: String?
     public let expectedOffset: Int64?
+    public let retryAt: String?
+    public let retryAfterSeconds: Int64?
 }
 
 // MARK: - Shared Album Comments, Replies, Reactions & Notifications
@@ -2063,12 +2311,14 @@ public struct AlbumActivityNotification: Codable, Equatable, Hashable, Sendable,
 public struct NotificationsResponse: Codable, Sendable {
     public let notifications: [AlbumActivityNotification]
     public let unreadCount: Int
+    public let pendingInvitationCount: Int?
 
-    enum CodingKeys: String, CodingKey { case notifications, unreadCount }
+    enum CodingKeys: String, CodingKey { case notifications, unreadCount, pendingInvitationCount }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         notifications = try c.decodeIfPresent([AlbumActivityNotification].self, forKey: .notifications) ?? []
         unreadCount = try c.decodeIfPresent(Int.self, forKey: .unreadCount) ?? 0
+        pendingInvitationCount = try c.decodeIfPresent(Int.self, forKey: .pendingInvitationCount)
     }
 }
 
@@ -2099,9 +2349,15 @@ public struct RealtimeServerEvent: Decodable, Sendable {
     public let typing: Bool?
     // chat_receipt
     public let receipt: AlbumChatReceipt?
+    // invitations
+    public let invitation: AlbumInvitation?
+    public let invitationId: String?
+    public let reason: String?
+    public let albumName: String?
 
     enum CodingKeys: String, CodingKey {
         case type, albumId, comment, commentId, notification, userId, displayName, typing, receipt
+        case invitation, invitationId, reason, albumName
     }
 
     public init(from decoder: Decoder) throws {
@@ -2115,5 +2371,9 @@ public struct RealtimeServerEvent: Decodable, Sendable {
         displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
         typing = try c.decodeIfPresent(Bool.self, forKey: .typing)
         receipt = try c.decodeIfPresent(AlbumChatReceipt.self, forKey: .receipt)
+        invitation = try c.decodeIfPresent(AlbumInvitation.self, forKey: .invitation)
+        invitationId = try c.decodeIfPresent(String.self, forKey: .invitationId)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        albumName = try c.decodeIfPresent(String.self, forKey: .albumName)
     }
 }

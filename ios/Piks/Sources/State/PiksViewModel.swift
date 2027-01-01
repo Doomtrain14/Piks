@@ -290,6 +290,8 @@ public final class PiksViewModel {
     public var refreshing = false
     public var albums: [AlbumSummary] = []
     public var sharedAlbums: [AlbumSummary] = []
+    public var invitations: [AlbumInvitation] = []
+    @ObservationIgnored private var invitationsSupportedOnServer = true
     public var selectedIds: Set<String> = []
     public var deletingIds: Set<String> = []
     @ObservationIgnored private var mediaLoadGeneration: Int = 0
@@ -515,6 +517,27 @@ public final class PiksViewModel {
                     dispatchNotificationIfNeeded(notif)
                 }
             }
+        case "invitation_received", "invitation_updated":
+            sseConnected = true
+            if let inv = event.invitation {
+                invitationsSupportedOnServer = true
+                invitations = PiksAlbumSharing.withInvitation(invitations, inv)
+            }
+        case "invitation_removed":
+            sseConnected = true
+            if let id = event.invitationId {
+                invitations.removeAll { $0.id == id }
+            }
+        case "invitation_accepted":
+            sseConnected = true
+            if let albumName = event.albumName, !albumName.isEmpty {
+                let name = (event.displayName ?? "").isEmpty ? "Someone" : event.displayName!
+                showToast("\(name) joined \"\(albumName)\"")
+            }
+            Task { await loadAlbums() }
+        case "album_keys_ready":
+            sseConnected = true
+            Task { await loadAlbums() }
         default:
             break
         }
@@ -597,6 +620,9 @@ public final class PiksViewModel {
         guard let currentUser = user, !notificationsUnsupportedOnServer else { return }
         do {
             let resp = try await container.api.listNotifications(unreadOnly: true, limit: 30)
+            if let pendingCount = resp.pendingInvitationCount, pendingCount != invitations.count {
+                Task { await refreshInvitations() }
+            }
             var counts: [String: Int] = [:]
             for notif in resp.notifications where !notif.isRead {
                 counts[notif.albumId, default: 0] += 1
@@ -1935,6 +1961,8 @@ public final class PiksViewModel {
         items = []
         albums = []
         sharedAlbums = []
+        invitations = []
+        invitationsSupportedOnServer = true
         selectedIds = []
         memories = []
         placesItems = []
@@ -3372,8 +3400,73 @@ public final class PiksViewModel {
                     }
                 }
             }
+            Task { await refreshInvitations() }
         } catch {
             container.diagnostics.log("Albums", "Load failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func refreshInvitations() async {
+        guard user != nil, invitationsSupportedOnServer else { return }
+        do {
+            let list = try await container.api.listInvitations()
+            invitations = list
+        } catch let err as ApiException where err.status == 404 {
+            invitationsSupportedOnServer = false
+            invitations = []
+        } catch {
+            // Non-fatal; retries on next album refresh or SSE reconnect
+        }
+    }
+
+    public func acceptInvitation(_ invitation: AlbumInvitation) async -> AlbumSummary? {
+        do {
+            let joined = try await container.api.acceptInvitation(id: invitation.id)
+            invitations.removeAll { $0.id == invitation.id }
+            await loadAlbums()
+            showToast("\"\(invitation.albumName)\" is now in your albums")
+            return joined
+        } catch let err as ApiException {
+            if err.code == "INVITATION_NOT_FOUND" {
+                invitations.removeAll { $0.id == invitation.id }
+            }
+            showToast(PiksAlbumSharing.problem(err))
+            return nil
+        } catch {
+            showToast(PiksAlbumSharing.problem(error))
+            return nil
+        }
+    }
+
+    public func declineInvitation(_ invitation: AlbumInvitation) async {
+        do {
+            try await container.api.declineInvitation(id: invitation.id)
+            invitations.removeAll { $0.id == invitation.id }
+            showToast("Invitation declined")
+        } catch let err as ApiException {
+            if err.code == "INVITATION_NOT_FOUND" {
+                invitations.removeAll { $0.id == invitation.id }
+            }
+            showToast(PiksAlbumSharing.problem(err))
+        } catch {
+            showToast(PiksAlbumSharing.problem(error))
+        }
+    }
+
+    public func checkUsernameAvailable(_ username: String) async -> UsernameAvailabilityResponse? {
+        try? await container.api.checkUsernameAvailable(username)
+    }
+
+    /// Updates the user's username (initial pick for OAuth accounts or one-time change).
+    /// Returns an error string on failure, or `nil` on success.
+    public func updateUsername(_ username: String) async -> String? {
+        do {
+            let updated = try await container.api.updateUsername(username)
+            user = updated
+            settings.saveCachedUserProfile(updated, serverUrl: settings.serverUrl)
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 

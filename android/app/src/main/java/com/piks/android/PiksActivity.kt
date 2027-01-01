@@ -168,6 +168,12 @@ class PiksActivity : FragmentActivity() {
         intent.getStringExtra("open_album_chat_id")?.takeIf { it.isNotBlank() }?.let { albumId ->
             viewModel.openAlbumChatById(albumId)
         }
+        if (intent.getBooleanExtra("open_invitations", false)) {
+            viewModel.navigate(NavSection.ALBUMS)
+        }
+        intent.getStringExtra("open_album_id")?.takeIf { it.isNotBlank() }?.let { albumId ->
+            viewModel.openAlbum(albumId)
+        }
 
         if (intent.action == Intent.ACTION_VIEW) {
             val data = intent.data
@@ -604,13 +610,21 @@ private fun PiksRootApp(
         counts.values.sortedByDescending { it.second }.map { it.first }
     }
 
+    val invitations by viewModel.invitations.collectAsState()
     var sharingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     val uploadableAlbums = remember(state.albums, state.sharedAlbums) {
         state.albums + state.sharedAlbums.filter { it.canUpload }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (state.showInitialSetupWizard) {
+        if (user.needsUsername) {
+            com.piks.android.ui.screens.ChooseUsernameScreen(
+                suggestedUsername = user.username,
+                onCheckAvailable = viewModel::checkUsernameAvailable,
+                onConfirmUsername = viewModel::updateUsername,
+                onLogout = viewModel::logout,
+            )
+        } else if (state.showInitialSetupWizard) {
             InitialSetupWizardScreen(
                 displayName = user.displayName.ifBlank { user.username },
                 vaultStatus = vaultStatus,
@@ -645,6 +659,7 @@ private fun PiksRootApp(
             defaultFreeQuotaBytes = state.setupStatus?.effectiveFreeQuotaBytes() ?: 1_073_741_824L,
             section = state.section,
             albumCount = state.albums.size,
+            pendingInvitationCount = invitations.size,
             trashCount = user.trashCount,
             vaultStatus = vaultStatus,
             vaultAutoLockDeadlineMs = vaultAutoLockDeadlineMs,
@@ -991,6 +1006,10 @@ private fun PiksRootApp(
                         AlbumsScreen(
                             albums = state.albums,
                             sharedAlbums = state.sharedAlbums,
+                            invitations = invitations,
+                            onAcceptInvitation = viewModel::acceptAlbumInvitation,
+                            onDeclineInvitation = viewModel::declineAlbumInvitation,
+                            onAlbumListVisible = viewModel::onAlbumListVisible,
                             refreshing = state.refreshing,
                             onRefresh = {
                                 viewModel.refreshAlbums()
@@ -1137,6 +1156,8 @@ private fun PiksRootApp(
                             onSetAppLockTimeout = viewModel::setAppLockTimeout,
                             onLockAppNow = viewModel::lockAppNow,
                             onUpdateProfile = viewModel::updateProfile,
+                            onCheckUsernameAvailable = viewModel::checkUsernameAvailable,
+                            onUpdateUsername = viewModel::updateUsername,
                             onChangePassword = viewModel::changePassword,
                             onOpenVaultSetup = viewModel::openVaultSetup,
                             onOpenVaultUnlock = viewModel::openVaultUnlock,
@@ -1533,6 +1554,7 @@ private fun PiksRootApp(
     sharingAlbum?.let { target ->
         ShareAlbumSheet(
             album = target,
+            currentUsername = user.username,
             vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
             requireEncryption = user.requireEncryption,
             imageLoader = viewModel.container.imageLoader,
@@ -1543,10 +1565,11 @@ private fun PiksRootApp(
                     null
                 }
             },
-            onSearchUsers = viewModel::searchShareableUsers,
             onLoadShares = viewModel::getAlbumShares,
             onSyncOrRotateKey = viewModel::ensureAskAndWrapAlbumItems,
-            onUpsertUserShare = viewModel::upsertAlbumUserShare,
+            onInviteUser = viewModel::inviteToAlbum,
+            onUpdateInvitation = viewModel::updateAlbumInvitation,
+            onCancelInvitation = viewModel::cancelAlbumInvitation,
             onUpdateUserShare = viewModel::updateAlbumUserShare,
             onRemoveUserShare = viewModel::removeAlbumUserShare,
             onCreatePublicLink = viewModel::createAlbumPublicLink,

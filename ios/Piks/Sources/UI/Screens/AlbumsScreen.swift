@@ -30,6 +30,7 @@ public struct AlbumsScreen: View {
     @State private var showCreateAlbum = false
     @State private var renamingAlbum: AlbumSummary? = nil
     @State private var confirmAction: AlbumConfirmAction? = nil
+    @State private var answeringInvitationId: String? = nil
     @State private var revealEpoch: Int = 0
     @State private var contentWidth: CGFloat = 0
 
@@ -149,6 +150,90 @@ public struct AlbumsScreen: View {
                             .buttonStyle(.plain)
                         }
                         .zIndex(2)
+
+                        if !vm.invitations.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "envelope.badge.fill")
+                                        .font(.piks(14, weight: .semibold))
+                                        .foregroundStyle(c.accent)
+                                    Text(vm.invitations.count == 1 ? "Invitation" : "Invitations (\(vm.invitations.count))")
+                                        .font(.piks(.headline, weight: .bold))
+                                        .foregroundStyle(c.ink)
+                                }
+
+                                ForEach(vm.invitations) { inv in
+                                    let answering = answeringInvitationId == inv.id
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        HStack(alignment: .top, spacing: 10) {
+                                            PiksAvatarView(
+                                                userId: inv.inviter.userId,
+                                                displayName: inv.inviter.name,
+                                                hasAvatar: inv.inviter.hasAvatar,
+                                                avatarVersion: inv.inviter.avatarUpdatedAt,
+                                                prefetcher: vm.container.prefetcher,
+                                                size: 40
+                                            )
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text("\(inv.inviter.name) · @\(inv.inviter.username)")
+                                                    .font(.piks(11.5, weight: .medium))
+                                                    .foregroundStyle(c.muted)
+                                                    .lineLimit(1)
+                                                Text(inv.albumName)
+                                                    .font(.piks(15, weight: .bold))
+                                                    .foregroundStyle(c.ink)
+                                                Text(PiksAlbumSharing.offer(canUpload: inv.canUpload, allowDownload: inv.allowDownload))
+                                                    .font(.piks(12))
+                                                    .foregroundStyle(c.muted)
+                                                Text(PiksAlbumSharing.invitedOn(inv.createdAt))
+                                                    .font(.piks(11))
+                                                    .foregroundStyle(c.subtle)
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+
+                                        HStack(spacing: 8) {
+                                            PiksPrimaryButton(
+                                                title: answering ? "Please wait…" : "Accept",
+                                                icon: "checkmark",
+                                                loading: answering,
+                                                disabled: answeringInvitationId != nil
+                                            ) {
+                                                PiksHaptics.tap()
+                                                Task {
+                                                    answeringInvitationId = inv.id
+                                                    let joined = await vm.acceptInvitation(inv)
+                                                    answeringInvitationId = nil
+                                                    if let joined {
+                                                        vm.openAlbum(joined)
+                                                    }
+                                                }
+                                            }
+                                            PiksSecondaryButton(
+                                                title: "Decline",
+                                                icon: "xmark"
+                                            ) {
+                                                PiksHaptics.tap()
+                                                Task {
+                                                    answeringInvitationId = inv.id
+                                                    await vm.declineInvitation(inv)
+                                                    answeringInvitationId = nil
+                                                }
+                                            }
+                                            .disabled(answeringInvitationId != nil)
+                                        }
+                                    }
+                                    .padding(14)
+                                    .background(c.surface)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12)
+                                            .stroke(c.accent.opacity(0.35), lineWidth: 1)
+                                    )
+                                }
+                            }
+                            .padding(.top, 2)
+                        }
 
                         if !vm.sortedAlbums.isEmpty {
                             Text("My Albums")

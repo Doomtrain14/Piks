@@ -203,6 +203,7 @@ fun PiksAppShell(
     defaultFreeQuotaBytes: Long = 1_073_741_824L,
     section: NavSection,
     albumCount: Int,
+    pendingInvitationCount: Int = 0,
     trashCount: Int = 0,
     vaultStatus: VaultStatus,
     vaultAutoLockDeadlineMs: Long? = null,
@@ -507,6 +508,7 @@ fun PiksAppShell(
             ) {
                 PiksLiquidGlassBottomBar(
                     section = section,
+                    pendingInvitationCount = pendingInvitationCount,
                     minimized = floatingNavState.minimized,
                     hazeState = shellHaze,
                     onSelect = {
@@ -536,6 +538,7 @@ fun PiksAppShell(
             ) {
                 PiksMaterial3BottomBar(
                     section = section,
+                    pendingInvitationCount = pendingInvitationCount,
                     onSelect = {
                         shellFocusManager.clearFocus()
                         searchFocused = false
@@ -752,6 +755,30 @@ private fun PiksProfileMenuSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val profileCtx = androidx.compose.ui.platform.LocalContext.current
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "@${user.username}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.subtle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "Copy",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clickable {
+                                        val cm = profileCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        cm.setPrimaryClip(android.content.ClipData.newPlainText("Piks username", "@${user.username}"))
+                                        android.widget.Toast.makeText(profileCtx, "Copied @${user.username}", android.widget.Toast.LENGTH_SHORT).show()
+                                    },
+                                )
+                            }
                         }
                     }
 
@@ -1774,6 +1801,7 @@ private fun PiksTopBar(
 @Composable
 private fun PiksLiquidGlassBottomBar(
     section: NavSection,
+    pendingInvitationCount: Int = 0,
     minimized: Boolean,
     hazeState: HazeState?,
     onSelect: (NavSection) -> Unit,
@@ -1982,7 +2010,17 @@ private fun PiksLiquidGlassBottomBar(
                                     Box(modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }) {
                                         when (id) {
                                             NavSection.PHOTOS -> PiksIconPhotos(active = active, inactiveTint = inactiveTint)
-                                            NavSection.ALBUMS -> PiksIconAlbums(active = active, inactiveTint = inactiveTint)
+                                            NavSection.ALBUMS -> Box(contentAlignment = Alignment.TopEnd) {
+                                                PiksIconAlbums(active = active, inactiveTint = inactiveTint)
+                                                if (pendingInvitationCount > 0) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(8.dp)
+                                                            .clip(CircleShape)
+                                                            .background(c.accent),
+                                                    )
+                                                }
+                                            }
                                             else -> Icon(
                                                 imageVector = Icons.Outlined.FolderCopy,
                                                 contentDescription = "Library",
@@ -2079,6 +2117,7 @@ private fun PiksLiquidGlassBottomBar(
 @Composable
 private fun PiksMaterial3BottomBar(
     section: NavSection,
+    pendingInvitationCount: Int = 0,
     onSelect: (NavSection) -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -2103,7 +2142,17 @@ private fun PiksMaterial3BottomBar(
                     icon = {
                         when (id) {
                             NavSection.PHOTOS -> PiksIconPhotos(active = selected, inactiveTint = c.muted)
-                            NavSection.ALBUMS -> PiksIconAlbums(active = selected, inactiveTint = c.muted)
+                            NavSection.ALBUMS -> Box(contentAlignment = Alignment.TopEnd) {
+                                PiksIconAlbums(active = selected, inactiveTint = c.muted)
+                                if (pendingInvitationCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(c.accent),
+                                    )
+                                }
+                            }
                             NavSection.LIBRARY -> Icon(
                                 imageVector = Icons.Outlined.FolderCopy,
                                 contentDescription = "Library",

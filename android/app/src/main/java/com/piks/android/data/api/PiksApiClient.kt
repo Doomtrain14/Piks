@@ -32,6 +32,8 @@ class ApiException(
     override val message: String,
     val code: String? = null,
     val expectedOffset: Long? = null,
+    val retryAt: String? = null,
+    val retryAfterSeconds: Long? = null,
 ) : IOException(message)
 
 /**
@@ -201,6 +203,21 @@ class PiksApiClient(
 
     suspend fun me(): UserProfile =
         requestJson("GET", "/api/auth/me", serializer = UserResponse.serializer()).user
+
+    suspend fun checkUsernameAvailable(username: String): UsernameAvailabilityResponse {
+        val base = "${baseUrl()}/api/auth/username-available".toHttpUrlOrNull()
+            ?: throw ApiException(0, "Invalid server URL")
+        val url = base.newBuilder().addQueryParameter("username", username).build()
+        val req = Request.Builder().url(url).get().build()
+        return withContext(Dispatchers.IO) {
+            executeAndParse(req, UsernameAvailabilityResponse.serializer())
+        }
+    }
+
+    suspend fun updateUsername(username: String): UserProfile {
+        val body = buildJsonObject { put("username", username) }
+        return requestJson("PATCH", "/api/auth/username", body, UserResponse.serializer()).user
+    }
 
     suspend fun updateProfile(
         displayName: String? = null,
@@ -782,14 +799,71 @@ class PiksApiClient(
 
     // --- Album Sharing ---
 
-    suspend fun searchShareableUsers(query: String = ""): List<ShareableUser> {
+    /** Returns the invitation and whether it was already waiting for an answer. */
+    suspend fun inviteToAlbum(
+        albumId: String,
+        username: String,
+        canUpload: Boolean,
+        allowDownload: Boolean,
+        includeEncrypted: Boolean,
+    ): Pair<InviteToAlbumResponse, Boolean> = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("username", username)
+            put("canUpload", canUpload)
+            put("allowDownload", allowDownload)
+            put("includeEncrypted", includeEncrypted)
+        }
+        val request = Request.Builder()
+            .url("${baseUrl()}/api/albums/${encodeSegment(albumId)}/invitations")
+            .post(body.toString().toRequestBody(jsonMediaType))
+            .build()
+        var status = 0
+        val response = executeAndParse(request, InviteToAlbumResponse.serializer()) { status = it }
+        response to (status == 200)
+    }
+
+    suspend fun updateAlbumInvitation(
+        albumId: String,
+        invitationId: String,
+        canUpload: Boolean? = null,
+        allowDownload: Boolean? = null,
+        includeEncrypted: Boolean? = null,
+    ): AlbumShareDetails {
+        val body = buildJsonObject {
+            canUpload?.let { put("canUpload", it) }
+            allowDownload?.let { put("allowDownload", it) }
+            includeEncrypted?.let { put("includeEncrypted", it) }
+        }
+        return requestJson(
+            "PATCH",
+            "/api/albums/${encodeSegment(albumId)}/invitations/${encodeSegment(invitationId)}",
+            body,
+            AlbumShareDetailsResponse.serializer(),
+        ).shares
+    }
+
+    suspend fun cancelAlbumInvitation(albumId: String, invitationId: String): AlbumShareDetails =
+        requestJson(
+            "DELETE",
+            "/api/albums/${encodeSegment(albumId)}/invitations/${encodeSegment(invitationId)}",
+            serializer = AlbumShareDetailsResponse.serializer(),
+        ).shares
+
+    suspend fun listInvitations(): List<AlbumInvitation> =
+        requestJson("GET", "/api/invitations", serializer = AlbumInvitationsResponse.serializer()).invitations
+
+    suspend fun acceptInvitation(id: String): AlbumSummary =
+        requestJson("POST", "/api/invitations/${encodeSegment(id)}/accept", serializer = AlbumResponse.serializer()).album
+
+    suspend fun declineInvitation(id: String) {
+        requestJson("POST", "/api/invitations/${encodeSegment(id)}/decline", serializer = OkResponse.serializer())
+    }
+
+    /** Only for servers without invitations, and only to find the ID of an exact username. */
+    suspend fun searchShareableUsers(query: String): List<ShareableUser> {
         val base = "${baseUrl()}/api/users/shareable".toHttpUrlOrNull()
             ?: throw ApiException(0, "Invalid server URL")
-        val url = if (query.isNotBlank()) {
-            base.newBuilder().addQueryParameter("q", query.trim()).build()
-        } else {
-            base
-        }
+        val url = base.newBuilder().addQueryParameter("q", query).build()
         val req = Request.Builder().url(url).get().build()
         return withContext(Dispatchers.IO) { executeAndParse(req, ShareableUsersResponse.serializer()) }.users
     }
@@ -855,24 +929,19 @@ class PiksApiClient(
         ).shares
     }
 
-    suspend fun upsertAlbumUserShare(
+    /** Only for servers without invitations, where people are members right away. */
+    suspend fun addAlbumMember(
         albumId: String,
         userId: String,
         canUpload: Boolean,
         allowDownload: Boolean,
         includeEncrypted: Boolean,
-        wrappedAsk: com.piks.android.crypto.PiksCryptoEngine.RecipientWrappedAsk? = null,
     ): AlbumShareDetails {
         val body = buildJsonObject {
             put("userId", userId)
             put("canUpload", canUpload)
             put("allowDownload", allowDownload)
             put("includeEncrypted", includeEncrypted)
-            wrappedAsk?.let {
-                put("wrappedAskB64", it.wrappedAskB64)
-                put("askIvB64", it.askIvB64)
-                put("ephemeralPubB64", it.ephemeralPubB64)
-            }
         }
         return requestJson(
             "POST",
@@ -888,17 +957,11 @@ class PiksApiClient(
         canUpload: Boolean? = null,
         allowDownload: Boolean? = null,
         includeEncrypted: Boolean? = null,
-        wrappedAsk: com.piks.android.crypto.PiksCryptoEngine.RecipientWrappedAsk? = null,
     ): AlbumShareDetails {
         val body = buildJsonObject {
             canUpload?.let { put("canUpload", it) }
             allowDownload?.let { put("allowDownload", it) }
             includeEncrypted?.let { put("includeEncrypted", it) }
-            wrappedAsk?.let {
-                put("wrappedAskB64", it.wrappedAskB64)
-                put("askIvB64", it.askIvB64)
-                put("ephemeralPubB64", it.ephemeralPubB64)
-            }
         }
         return requestJson(
             "PATCH",
@@ -1271,13 +1334,15 @@ class PiksApiClient(
         executeAndParse(reqBuilder.build(), serializer)
     }
 
-    private fun <T> executeAndParse(request: Request, serializer: KSerializer<T>): T {
+    private fun <T> executeAndParse(request: Request, serializer: KSerializer<T>, onStatus: (Int) -> Unit = {}): T {
         okHttpClient.newCall(request).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 var msg = "Request failed (${resp.code})"
                 var code: String? = null
                 var expectedOffset: Long? = null
+                var retryAt: String? = null
+                var retryAfterSeconds = resp.header("retry-after")?.trim()?.toLongOrNull()
                 if (raw.isNotBlank()) {
                     try {
                         val err = json.decodeFromString(ApiErrorBody.serializer(), raw)
@@ -1286,12 +1351,15 @@ class PiksApiClient(
                         if (err.code == "RATE_LIMITED" && !err.message.isNullOrBlank()) msg = err.message
                         code = err.code
                         expectedOffset = err.expectedOffset
+                        retryAt = err.retryAt
+                        retryAfterSeconds = err.retryAfterSeconds ?: retryAfterSeconds
                     } catch (_: Exception) {
                         // Non-JSON error body
                     }
                 }
-                throw ApiException(resp.code, msg, code, expectedOffset)
+                throw ApiException(resp.code, msg, code, expectedOffset, retryAt, retryAfterSeconds)
             }
+            onStatus(resp.code)
             return json.decodeFromString(serializer, raw)
         }
     }

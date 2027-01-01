@@ -95,7 +95,12 @@ import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.piks.android.crypto.VaultStatus
+import androidx.compose.material.icons.outlined.Mail
+import androidx.compose.runtime.DisposableEffect
+import com.piks.android.data.PiksAlbumSharing
+import com.piks.android.data.api.AlbumInvitation
 import com.piks.android.data.api.AlbumSummary
+import com.piks.android.ui.components.PiksSecondaryButton
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.db.BackupFolderEntity
 import com.piks.android.data.prefs.AlbumSortMode
@@ -124,6 +129,10 @@ import com.piks.android.ui.theme.PiksThemeColors
 fun AlbumsScreen(
     albums: List<AlbumSummary>,
     sharedAlbums: List<AlbumSummary> = emptyList(),
+    invitations: List<AlbumInvitation> = emptyList(),
+    onAcceptInvitation: suspend (AlbumInvitation) -> AlbumSummary? = { null },
+    onDeclineInvitation: suspend (AlbumInvitation) -> Unit = {},
+    onAlbumListVisible: (Boolean) -> Unit = {},
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
     sortMode: AlbumSortMode = AlbumSortMode.RECENT,
@@ -158,7 +167,14 @@ fun AlbumsScreen(
 ) {
     val c = PiksThemeColors.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var answeringInvitationId by remember { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onAlbumListVisible(true)
+        onDispose { onAlbumListVisible(false) }
+    }
     var editingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var deletingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var leavingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
@@ -252,6 +268,126 @@ fun AlbumsScreen(
             verticalArrangement = Arrangement.spacedBy(gridGap),
             modifier = Modifier.fillMaxSize(),
         ) {
+        if (invitations.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "invitations-hdr") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.Mail, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = if (invitations.size == 1) "Invitation" else "Invitations (${invitations.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = c.ink,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            itemsIndexed(
+                items = invitations,
+                key = { _, inv -> "inv_${inv.id}" },
+                span = { _, _ -> GridItemSpan(maxLineSpan) },
+            ) { _, inv ->
+                val answering = answeringInvitationId == inv.id
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(c.accentSoft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val invAvatar = if (inv.inviter.hasAvatar) avatarUrlFor(inv.inviter.userId, inv.inviter.avatarUpdatedAt) else null
+                            if (invAvatar != null) {
+                                AsyncImage(
+                                    model = invAvatar,
+                                    imageLoader = imageLoader,
+                                    contentDescription = inv.inviter.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Text(
+                                    text = FormatUtils.initials(inv.inviter.name),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = c.accentInk,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "${inv.inviter.name} · @${inv.inviter.username}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = inv.albumName,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = c.ink,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = PiksAlbumSharing.offer(inv.canUpload, inv.allowDownload),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted,
+                            )
+                            Text(
+                                text = PiksAlbumSharing.invitedOn(inv.createdAt),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.subtle,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PiksPrimaryButton(
+                            text = if (answering) "Please wait…" else "Accept",
+                            enabled = answeringInvitationId == null,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                scope.launch {
+                                    answeringInvitationId = inv.id
+                                    val joined = onAcceptInvitation(inv)
+                                    answeringInvitationId = null
+                                    if (joined != null) onOpenAlbum(joined.id)
+                                }
+                            },
+                        )
+                        PiksSecondaryButton(
+                            text = "Decline",
+                            enabled = answeringInvitationId == null,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                scope.launch {
+                                    answeringInvitationId = inv.id
+                                    onDeclineInvitation(inv)
+                                    answeringInvitationId = null
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(
                 modifier = Modifier

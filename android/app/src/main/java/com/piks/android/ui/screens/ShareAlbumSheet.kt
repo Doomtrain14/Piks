@@ -70,11 +70,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import com.piks.android.data.PiksAlbumSharing
 import com.piks.android.data.api.AlbumPublicLink
 import com.piks.android.data.api.AlbumShareDetails
 import com.piks.android.data.api.AlbumShareRecipient
 import com.piks.android.data.api.AlbumSummary
-import com.piks.android.data.api.ShareableUser
+import com.piks.android.data.api.PendingAlbumInvitation
 import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
@@ -89,20 +90,28 @@ import java.time.temporal.ChronoUnit
 @Composable
 fun ShareAlbumSheet(
     album: AlbumSummary,
+    currentUsername: String = "",
     vaultUnlocked: Boolean = false,
     requireEncryption: Boolean = true,
     imageLoader: ImageLoader,
     avatarUrlFor: (userId: String, avatarUpdatedAt: String?) -> String? = { _, _ -> null },
-    onSearchUsers: suspend (String) -> List<ShareableUser>,
     onLoadShares: suspend (String) -> AlbumShareDetails,
     onSyncOrRotateKey: suspend (albumId: String, rotate: Boolean) -> Pair<ByteArray, AlbumShareDetails>?,
-    onUpsertUserShare: suspend (
+    onInviteUser: suspend (
         albumId: String,
-        user: ShareableUser,
+        username: String,
         canUpload: Boolean,
         allowDownload: Boolean,
         includeEncrypted: Boolean,
-    ) -> AlbumShareDetails?,
+    ) -> Pair<AlbumShareDetails, String>,
+    onUpdateInvitation: suspend (
+        albumId: String,
+        invitationId: String,
+        canUpload: Boolean?,
+        allowDownload: Boolean?,
+        includeEncrypted: Boolean?,
+    ) -> AlbumShareDetails,
+    onCancelInvitation: suspend (albumId: String, invitationId: String, username: String) -> AlbumShareDetails,
     onUpdateUserShare: suspend (
         albumId: String,
         targetUserId: String,
@@ -139,9 +148,9 @@ fun ShareAlbumSheet(
     var confirmRotate by remember { mutableStateOf(false) }
     var showEncHint by remember { mutableStateOf(false) }
 
-    // People state
-    var query by remember { mutableStateOf("") }
-    var candidates by remember { mutableStateOf<List<ShareableUser>>(emptyList()) }
+    // Invite-by-username state
+    var inviteUsername by remember { mutableStateOf("") }
+    var inviteError by remember { mutableStateOf<String?>(null) }
     var newCanUpload by remember { mutableStateOf(false) }
     var newAllowDownload by remember { mutableStateOf(true) }
     var newIncludeEncrypted by remember(requireEncryption) { mutableStateOf(requireEncryption) }
@@ -159,34 +168,18 @@ fun ShareAlbumSheet(
         runCatching { onLoadShares(album.id) }
             .onSuccess { loaded ->
                 details = loaded
-                if (vaultUnlocked) {
-                    val hasPendingRecip = loaded.recipients.any {
-                        it.includeEncrypted && !it.hasWrappedAsk && !it.sharePublicKeyB64.isNullOrBlank()
-                    }
-                    val hasEncShare = loaded.recipients.any { it.includeEncrypted } ||
-                        loaded.publicLinks.any { it.includeEncrypted }
-                    val hasPendingItems = hasEncShare && loaded.encryptedItemCount > loaded.wrappedItemCount
-                    if (hasPendingRecip || hasPendingItems) {
-                        runCatching { onSyncOrRotateKey(album.id, false) }
-                            .onSuccess { synced ->
-                                if (synced != null) {
-                                    synced.first.fill(0)
-                                    details = synced.second
-                                }
+                if (vaultUnlocked && PiksAlbumSharing.keysMissing(loaded)) {
+                    runCatching { onSyncOrRotateKey(album.id, false) }
+                        .onSuccess { synced ->
+                            if (synced != null) {
+                                synced.first.fill(0)
+                                details = synced.second
                             }
-                    }
+                        }
                 }
             }
-            .onFailure { onShowToast(it.message ?: "Failed to load share settings") }
+            .onFailure { onShowToast(PiksAlbumSharing.problem(it)) }
         loading = false
-    }
-
-    LaunchedEffect(album.id, tab, query) {
-        if (tab != "people") return@LaunchedEffect
-        delay(150L)
-        runCatching { onSearchUsers(query) }
-            .onSuccess { candidates = it }
-            .onFailure { candidates = emptyList() }
     }
 
     fun copyToClipboard(url: String, label: String) {
@@ -203,8 +196,8 @@ fun ShareAlbumSheet(
         context.startActivity(Intent.createChooser(intent, "Share album link"))
     }
 
-    val existingIds = remember(details) { details?.recipients?.map { it.userId }?.toSet().orEmpty() }
-    val filteredCandidates = remember(candidates, existingIds) { candidates.filterNot { it.id in existingIds } }
+    val pendingInvitations = details?.pendingInvitations.orEmpty()
+    val peopleCount = (details?.recipients?.size ?: 0) + pendingInvitations.size
     val encCount = details?.encryptedItemCount ?: 0
     val wrappedCount = details?.wrappedItemCount ?: 0
     val askVersion = details?.askVersion ?: 0
@@ -358,7 +351,7 @@ fun ShareAlbumSheet(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 listOf(
-                    Triple("people", "Server users (${details?.recipients?.size ?: 0})", Icons.Outlined.People),
+                    Triple("people", "People ($peopleCount)", Icons.Outlined.People),
                     Triple("public", "Public links (${details?.publicLinks?.size ?: 0})", Icons.Outlined.Public),
                 ).forEach { (key, label, icon) ->
                     val active = tab == key
@@ -399,15 +392,83 @@ fun ShareAlbumSheet(
                     modifier = Modifier.padding(vertical = 16.dp),
                 )
             } else if (tab == "people") {
-                // Search bar
-                PiksTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = "Search server users",
-                    placeholder = "Type a name or @username…",
-                )
+                // Invite by exact @username (no user directory / suggestions)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        PiksTextField(
+                            value = inviteUsername,
+                            onValueChange = {
+                                inviteUsername = it
+                                inviteError = null
+                            },
+                            label = "Invite by username",
+                            placeholder = "@maria",
+                            enabled = !busy,
+                        )
+                    }
+                    PiksPrimaryButton(
+                        text = if (busy) "…" else "Invite",
+                        enabled = !busy && PiksAlbumSharing.cleanUsername(inviteUsername).isNotEmpty(),
+                        onClick = {
+                            val typed = inviteUsername
+                            scope.launch {
+                                busy = true
+                                inviteError = null
+                                runCatching {
+                                    onInviteUser(
+                                        album.id,
+                                        typed,
+                                        newCanUpload,
+                                        newAllowDownload,
+                                        requireEncryption || newIncludeEncrypted,
+                                    )
+                                }.onSuccess { (updated, msg) ->
+                                    details = updated
+                                    inviteUsername = ""
+                                    onShowToast(msg)
+                                }.onFailure { err ->
+                                    inviteError = PiksAlbumSharing.inviteProblem(err, typed)
+                                }
+                                busy = false
+                            }
+                        },
+                    )
+                }
 
-                // Default permission toggles for newly added users
+                if (!inviteError.isNullOrBlank()) {
+                    Text(
+                        text = inviteError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.danger,
+                    )
+                } else if (currentUsername.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Your username is @$currentUsername",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.subtle,
+                        )
+                        Text(
+                            text = "Copy",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.accent,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable {
+                                copyToClipboard("@$currentUsername", "Piks username")
+                                onShowToast("Copied @$currentUsername")
+                            },
+                        )
+                    }
+                }
+
+                // Default permission toggles for newly invited users
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -439,95 +500,111 @@ fun ShareAlbumSheet(
                     }
                 }
 
-                // Candidate results
-                if (filteredCandidates.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.surface)
-                            .border(1.dp, c.border, RoundedCornerShape(10.dp))
-                            .heightIn(max = 180.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        filteredCandidates.forEachIndexed { idx, user ->
-                            if (idx > 0) HorizontalDivider(color = c.border)
+                // Pending invitations awaiting an answer
+                if (pendingInvitations.isNotEmpty()) {
+                    Text(
+                        text = "PENDING INVITATIONS (${pendingInvitations.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.subtle,
+                    )
+                    pendingInvitations.forEach { inv ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.surface)
+                                .border(1.dp, c.border, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                ShareUserAvatar(
-                                    displayName = user.displayName.ifBlank { user.username },
-                                    avatarUrl = if (user.hasAvatar) avatarUrlFor(user.id, user.avatarUpdatedAt) else null,
-                                    imageLoader = imageLoader,
-                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = user.displayName,
+                                        text = "@${inv.username}",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
                                         color = c.ink,
+                                        fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(
-                                            text = "@${user.username}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = c.muted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (encCount > 0) {
-                                            val e2eeReady = !user.sharePublicKeyB64.isNullOrBlank()
-                                            Text(
-                                                text = if (e2eeReady) "· E2EE ready" else "· Standard only",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (e2eeReady) c.success else c.subtle,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        text = PiksAlbumSharing.invitedOn(inv.createdAt) + " · Waiting for answer",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.muted,
+                                    )
                                 }
-                                PiksSecondaryButton(
-                                    text = "Add",
+                                TextButton(
                                     enabled = !busy,
                                     onClick = {
                                         scope.launch {
                                             busy = true
+                                            runCatching { onCancelInvitation(album.id, inv.id, inv.username) }
+                                                .onSuccess { details = it }
+                                                .onFailure { onShowToast(PiksAlbumSharing.problem(it)) }
+                                            busy = false
+                                        }
+                                    },
+                                ) {
+                                    Text("Cancel", color = c.danger, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                CompactCheckChip(
+                                    label = if (inv.canUpload) "Can upload" else "View only",
+                                    checked = inv.canUpload,
+                                    onToggle = {
+                                        scope.launch {
+                                            busy = true
                                             runCatching {
-                                                onUpsertUserShare(
-                                                    album.id,
-                                                    user,
-                                                    newCanUpload,
-                                                    newAllowDownload,
-                                                    requireEncryption || newIncludeEncrypted,
-                                                )
-                                            }.onSuccess { updated ->
-                                                if (updated != null) details = updated
-                                            }.onFailure {
-                                                onShowToast(it.message ?: "Failed to share")
-                                            }
+                                                onUpdateInvitation(album.id, inv.id, !inv.canUpload, null, null)
+                                            }.onSuccess { details = it }
+                                                .onFailure { onShowToast(PiksAlbumSharing.problem(it)) }
                                             busy = false
                                         }
                                     },
                                 )
+                                CompactCheckChip(
+                                    label = if (inv.allowDownload) "Downloads on" else "Downloads off",
+                                    checked = inv.allowDownload,
+                                    onToggle = {
+                                        scope.launch {
+                                            busy = true
+                                            runCatching {
+                                                onUpdateInvitation(album.id, inv.id, null, !inv.allowDownload, null)
+                                            }.onSuccess { details = it }
+                                                .onFailure { onShowToast(PiksAlbumSharing.problem(it)) }
+                                            busy = false
+                                        }
+                                    },
+                                )
+                                if (encCount > 0) {
+                                    CompactCheckChip(
+                                        label = if (inv.includeEncrypted) "Encrypted on" else "Encrypted off",
+                                        checked = inv.includeEncrypted,
+                                        onToggle = {
+                                            if (!(requireEncryption && inv.includeEncrypted)) {
+                                                scope.launch {
+                                                    busy = true
+                                                    runCatching {
+                                                        onUpdateInvitation(album.id, inv.id, null, null, !inv.includeEncrypted)
+                                                    }.onSuccess { details = it }
+                                                        .onFailure { onShowToast(PiksAlbumSharing.problem(it)) }
+                                                    busy = false
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
-                } else {
-                    Text(
-                        text = if (query.isNotBlank()) "No matching shareable users found."
-                        else "No additional shareable users available on this server.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.subtle,
-                    )
                 }
 
                 // Current recipients list

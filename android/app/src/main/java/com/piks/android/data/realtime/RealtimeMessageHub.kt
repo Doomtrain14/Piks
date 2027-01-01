@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import com.piks.android.data.DiagnosticLogger
 import com.piks.android.data.api.AlbumActivityNotification
+import com.piks.android.data.api.AlbumInvitation
 import com.piks.android.data.api.ApiException
 import com.piks.android.data.api.PiksApiClient
 import com.piks.android.data.api.RealtimeServerEvent
@@ -41,6 +42,19 @@ class RealtimeMessageHub(
     private val diagnostics: DiagnosticLogger,
     private val scope: CoroutineScope,
 ) {
+    val invitations = AlbumInvitationInbox(
+        api = api,
+        alerts = object : AlbumInvitationInbox.Alerts {
+            override fun announce(invitation: AlbumInvitation) =
+                UploadNotifications.deliverInvitation(appContext, invitation, alreadyOnScreen = appInForeground && albumListOnScreen)
+
+            override fun withdraw(invitationId: String) = UploadNotifications.cancelInvitation(appContext, invitationId)
+
+            override fun keepOnly(invitationIds: Set<String>) =
+                UploadNotifications.keepOnlyInvitations(appContext, invitationIds)
+        },
+    )
+
     private val _events = MutableSharedFlow<RealtimeServerEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<RealtimeServerEvent> = _events.asSharedFlow()
 
@@ -56,6 +70,10 @@ class RealtimeMessageHub(
 
     @Volatile
     var appInForeground: Boolean = false
+
+    /** The list of albums shows invitations itself, so they need no notification while it is open. */
+    @Volatile
+    var albumListOnScreen: Boolean = false
 
     private val lock = Any()
     private val holders = mutableSetOf<String>()
@@ -124,6 +142,7 @@ class RealtimeMessageHub(
                             backoffMs = 2_000L
                             _connected.value = true
                             diagnostics.log("SSE", "Connected live")
+                            scope.launch { invitations.onConnected() }
                         }
                         "notification" -> {
                             _connected.value = true
@@ -132,6 +151,10 @@ class RealtimeMessageHub(
                         }
                         else -> {
                             _connected.value = true
+                            invitations.onEvent(evt)
+                            if (evt.type == "invitation_accepted" && !appInForeground) {
+                                UploadNotifications.notifyJoined(appContext, evt)
+                            }
                             _events.tryEmit(evt)
                         }
                     }
@@ -171,6 +194,7 @@ class RealtimeMessageHub(
         runCatching {
             val res = api.listNotifications(unreadOnly = true, limit = 30)
             res.notifications.asReversed().forEach { deliver(it) }
+            invitations.onPendingCount(res.pendingInvitationCount)
         }
     }
 

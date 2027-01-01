@@ -110,6 +110,9 @@ private struct PiksRootView: View {
             } else if vm.user == nil {
                 AuthScreen(vm: vm)
                     .transition(.opacity)
+            } else if vm.user?.needsUsername == true {
+                ChooseUsernameScreen(vm: vm)
+                    .transition(.opacity)
             } else if vm.showInitialSetupWizard {
                 InitialSetupWizardScreen(vm: vm)
                     .transition(.opacity)

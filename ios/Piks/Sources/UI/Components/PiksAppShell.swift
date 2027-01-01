@@ -224,6 +224,7 @@ public struct PiksAppShell: View {
                         AlbumsScreen(vm: vm)
                     }
                 }
+                .badge(vm.invitations.count)
 
                 Tab("Library", systemImage: activeTab == .library ? "folder.fill" : "folder", value: RootTab.library) {
                     libraryTab(title: "Library", section: .library) {
@@ -259,6 +260,7 @@ public struct PiksAppShell: View {
                 .tabItem {
                     Label("Albums", systemImage: activeTab == .albums ? "rectangle.stack.fill" : "rectangle.stack")
                 }
+                .badge(vm.invitations.count)
                 .tag(RootTab.albums)
 
                 libraryTab(title: "Library", section: .library) {
@@ -1118,6 +1120,23 @@ private struct PiksProfileMenuSheet: View {
                                     .font(.piks(.caption))
                                     .foregroundStyle(c.muted)
                                     .lineLimit(1)
+                                if !u.username.isEmpty {
+                                    Button {
+                                        PiksHaptics.tap()
+                                        UIPasteboard.general.string = "@\(u.username)"
+                                        vm.showToast("Copied @\(u.username)")
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text("@\(u.username)")
+                                                .font(.piks(.caption2, weight: .semibold))
+                                            Image(systemName: "doc.on.doc")
+                                                .font(.piks(10, weight: .semibold))
+                                        }
+                                        .foregroundStyle(c.accentInk)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.top, 2)
+                                }
                             }
                             Spacer()
                         }

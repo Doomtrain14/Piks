@@ -32,6 +32,9 @@ data class UserProfile(
     val authKdfSaltB64: String? = null,
     val hasPassword: Boolean = true,
     val requireEncryption: Boolean = true,
+    val needsUsername: Boolean = false,
+    val canChangeUsername: Boolean = false,
+    val usernameChangedAt: String? = null,
     val isDisabled: Boolean = false,
     val hideFromShareSearch: Boolean = false,
     val setupWizardCompleted: Boolean? = null,
@@ -235,7 +238,50 @@ data class AlbumSummary(
     val askVersion: Int = 0,
     val needsKeySync: Boolean = false,
     val recipientWrappedAsk: WrappedAlbumShareKey? = null,
+    /** The owner's device hasn't passed on the album key yet, so encrypted photos can't be opened. */
+    val awaitingKeys: Boolean = false,
     val sharedMembers: List<AlbumMemberAvatar> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class AlbumInviter(
+    val userId: String,
+    val username: String,
+    val displayName: String = "",
+    val hasAvatar: Boolean = false,
+    val avatarUpdatedAt: String? = null,
+) {
+    val name: String get() = displayName.ifBlank { "@$username" }
+}
+
+/** An invitation to someone else's album, as the invited person sees it. */
+@Immutable
+@Serializable
+data class AlbumInvitation(
+    val id: String,
+    val albumName: String,
+    val inviter: AlbumInviter,
+    val canUpload: Boolean = false,
+    val allowDownload: Boolean = true,
+    val includeEncrypted: Boolean = false,
+    val createdAt: String = "",
+)
+
+/** An invitation nobody has answered yet, as the album's owner sees it. */
+@Immutable
+@Serializable
+data class PendingAlbumInvitation(
+    val id: String,
+    val userId: String,
+    val username: String,
+    val sharePublicKeyB64: String? = null,
+    val canUpload: Boolean = false,
+    val allowDownload: Boolean = true,
+    val includeEncrypted: Boolean = false,
+    val hasWrappedKey: Boolean = false,
+    val createdAt: String = "",
+    val updatedAt: String = "",
 )
 
 @Immutable
@@ -297,6 +343,8 @@ data class AlbumShareDetails(
     val encryptedItemCount: Int = 0,
     val wrappedItemCount: Int = 0,
     val recipients: List<AlbumShareRecipient> = emptyList(),
+    /** Null on servers without invitations, where people are added right away. */
+    val pendingInvitations: List<PendingAlbumInvitation>? = null,
     val publicLinks: List<AlbumPublicLink> = emptyList(),
 )
 
@@ -305,6 +353,12 @@ data class ShareableUsersResponse(val users: List<ShareableUser> = emptyList())
 
 @Serializable
 data class AlbumShareDetailsResponse(val shares: AlbumShareDetails)
+
+@Serializable
+data class InviteToAlbumResponse(val invitation: PendingAlbumInvitation, val shares: AlbumShareDetails)
+
+@Serializable
+data class AlbumInvitationsResponse(val invitations: List<AlbumInvitation> = emptyList())
 
 @Serializable
 data class CreatePublicLinkResponse(val link: AlbumPublicLink, val shares: AlbumShareDetails)
@@ -595,6 +649,8 @@ data class SetupStatusResponse(
     val defaultUserQuotaBytes: Long = 0L,
     val requireEncryption: Boolean = true,
     val supportsAccountDeletion: Boolean = false,
+    val supportsAlbumInvitations: Boolean = false,
+    val supportsUsernameChange: Boolean = false,
     val plans: List<CloudSubscriptionPlan> = emptyList(),
 ) {
     fun effectiveFreeQuotaBytes(): Long =
@@ -679,6 +735,15 @@ data class HealthResponse(
 
 @Serializable
 data class UserResponse(val user: UserProfile)
+
+@Serializable
+data class UsernameAvailabilityResponse(
+    val available: Boolean = false,
+    val username: String = "",
+    val isCurrent: Boolean = false,
+    val reason: String? = null,
+    val message: String? = null,
+)
 
 @Serializable
 data class VaultBundleResponse(val bundle: VaultKeyBundle? = null)
@@ -845,6 +910,8 @@ data class ApiErrorBody(
     val message: String? = null,
     val code: String? = null,
     val expectedOffset: Long? = null,
+    val retryAt: String? = null,
+    val retryAfterSeconds: Long? = null,
 )
 
 // --- Shared Album Comments, Replies, Reactions & Notifications ---
@@ -919,6 +986,8 @@ data class AlbumActivityNotification(
 data class NotificationsResponse(
     val notifications: List<AlbumActivityNotification> = emptyList(),
     val unreadCount: Int = 0,
+    /** Null on servers without album invitations. */
+    val pendingInvitationCount: Int? = null,
 )
 
 @Serializable
@@ -941,4 +1010,9 @@ data class RealtimeServerEvent(
     val typing: Boolean? = null,
     // chat_receipt
     val receipt: AlbumChatReceipt? = null,
+    // invitation_received, invitation_updated, invitation_removed, invitation_accepted
+    val invitation: AlbumInvitation? = null,
+    val invitationId: String? = null,
+    val reason: String? = null,
+    val albumName: String? = null,
 )
