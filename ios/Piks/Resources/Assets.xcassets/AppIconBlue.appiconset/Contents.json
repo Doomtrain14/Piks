@@ -1,13 +1,13 @@
 {
   "images": [
     {
-      "filename": "AppIconCrimsonDark.png",
+      "filename": "AppIconBlue.png",
       "idiom": "universal",
       "platform": "ios",
       "size": "1024x1024"
     },
     {
-      "filename": "AppIconCrimsonDark-Dark.png",
+      "filename": "AppIconBlue-Dark.png",
       "idiom": "universal",
       "platform": "ios",
       "size": "1024x1024",
@@ -19,7 +19,7 @@
       ]
     },
     {
-      "filename": "AppIconCrimsonDark-Tinted.png",
+      "filename": "AppIconBlue-Tinted.png",
       "idiom": "universal",
       "platform": "ios",
       "size": "1024x1024",

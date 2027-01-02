@@ -40,7 +40,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Piks/Piks.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconBlueLight AppIconBlueDark AppIconBlush AppIconBlushLight AppIconBlushDark AppIconCoral AppIconCoralLight AppIconCoralDark AppIconCrimson AppIconCrimsonLight AppIconCrimsonDark AppIconViolet AppIconVioletLight AppIconVioletDark AppIconGreen AppIconGreenLight AppIconGreenDark AppIconAmber AppIconAmberLight AppIconAmberDark AppIconInk AppIconInkLight AppIconInkDark
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconCrimson AppIconCrimsonLight AppIconBlue AppIconBlueLight AppIconBlueDark AppIconBlush AppIconBlushLight AppIconBlushDark AppIconCoral AppIconCoralLight AppIconCoralDark AppIconViolet AppIconVioletLight AppIconVioletDark AppIconGreen AppIconGreenLight AppIconGreenDark AppIconAmber AppIconAmberLight AppIconAmberDark AppIconInk AppIconInkLight AppIconInkDark
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
         GENERATE_INFOPLIST_FILE: NO

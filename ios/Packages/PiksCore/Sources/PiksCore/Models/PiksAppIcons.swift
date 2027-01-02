@@ -42,17 +42,17 @@ public enum PiksAppIcons {
     public static let standard = all[0]
 
     public static let all: [PiksAppIcon] = [
+        PiksAppIcon(id: "crimson", name: "Crimson", lightGround: 0xA5142F, darkGround: 0xE8485F),
         PiksAppIcon(id: "blue", name: "Piks blue", lightGround: 0x3F7BF2, darkGround: 0x6BA0FF),
         PiksAppIcon(id: "blush", name: "Blush", lightGround: 0xE5628A, darkGround: 0xF8B4C2),
         PiksAppIcon(id: "coral", name: "Coral", lightGround: 0xEA6130, darkGround: 0xFF9A76),
-        PiksAppIcon(id: "crimson", name: "Crimson", lightGround: 0xA5142F, darkGround: 0xE8485F),
         PiksAppIcon(id: "violet", name: "Violet", lightGround: 0x7A55E0, darkGround: 0xAD94FF),
         PiksAppIcon(id: "green", name: "Green", lightGround: 0x1E8757, darkGround: 0x55C48D),
         PiksAppIcon(id: "amber", name: "Amber", lightGround: 0xCC7D00, darkGround: 0xFFBC2E),
         PiksAppIcon(id: "ink", name: "Ink", lightGround: 0x1E2030, darkGround: 0x9AA1B9),
     ]
 
-    public static let standardChoice = PiksAppIconChoice(icon: standard, theme: .auto)
+    public static let standardChoice = PiksAppIconChoice(icon: standard, theme: .dark)
 
     public static let choices: [PiksAppIconChoice] = all.flatMap { icon in
         PiksAppIconTheme.allCases.map { PiksAppIconChoice(icon: icon, theme: $0) }

@@ -127,12 +127,18 @@ def write_json(path: pathlib.Path, content: dict) -> None:
 
 
 def main() -> None:
+    colors_source = COLORS.read_text(encoding="utf-8")
     icons = re.findall(
         r'PiksAppIcon\(id: "(\w+)", name: "[^"]+", lightGround: 0x(\w{6}), darkGround: 0x(\w{6})\)',
-        COLORS.read_text(encoding="utf-8"),
+        colors_source,
     )
     if not icons:
         raise SystemExit(f"No icon colors found in {COLORS}")
+    theme_match = re.search(
+        r"standardChoice\s*=\s*PiksAppIconChoice\(icon:\s*standard,\s*theme:\s*\.(\w+)\)",
+        colors_source,
+    )
+    standard_theme = theme_match.group(1) if theme_match else "auto"
     mask = draw_mask()
     write_json(ASSETS_DIR / "Contents.json", {"info": INFO})
 
@@ -140,11 +146,11 @@ def main() -> None:
     for index, (color, light_ground, dark_ground) in enumerate(icons):
         light = (int(light_ground, 16), WHITE)
         dark = (int(dark_ground, 16), INK)
-        # The names PiksAppIconChoice expects; the first color on Auto is the app's own icon
+        # The names PiksAppIconChoice expects; the default color and theme use the app's own AppIcon
         name = f"AppIcon{color.capitalize()}"
-        write_icon_set("AppIcon" if index == 0 else name, mask, light, dark, tinted)
-        write_icon_set(f"{name}Light", mask, light, light, tinted)
-        write_icon_set(f"{name}Dark", mask, dark, dark, tinted)
+        write_icon_set("AppIcon" if index == 0 and standard_theme == "auto" else name, mask, light, dark, tinted)
+        write_icon_set("AppIcon" if index == 0 and standard_theme == "light" else f"{name}Light", mask, light, light, tinted)
+        write_icon_set("AppIcon" if index == 0 and standard_theme == "dark" else f"{name}Dark", mask, dark, dark, tinted)
 
 
 def write_icon_set(name: str, mask: Image.Image, light: Look, dark: Look, tinted: Look) -> None:

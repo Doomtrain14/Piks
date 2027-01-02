@@ -31,20 +31,20 @@ data class PiksAppIconChoice(val icon: PiksAppIcon, val theme: PiksAppIconTheme)
 
 /** The app icons and who may pick them. Keep in step with `PiksAppIcons` in PiksCore (iOS). */
 object PiksAppIcons {
-    val default = PiksAppIcon("blue", "Piks blue", 0xFF3F7BF2, 0xFF6BA0FF)
+    val default = PiksAppIcon("crimson", "Crimson", 0xFFA5142F, 0xFFE8485F)
 
     val all: List<PiksAppIcon> = listOf(
         default,
+        PiksAppIcon("blue", "Piks blue", 0xFF3F7BF2, 0xFF6BA0FF),
         PiksAppIcon("blush", "Blush", 0xFFE5628A, 0xFFF8B4C2),
         PiksAppIcon("coral", "Coral", 0xFFEA6130, 0xFFFF9A76),
-        PiksAppIcon("crimson", "Crimson", 0xFFA5142F, 0xFFE8485F),
         PiksAppIcon("violet", "Violet", 0xFF7A55E0, 0xFFAD94FF),
         PiksAppIcon("green", "Green", 0xFF1E8757, 0xFF55C48D),
         PiksAppIcon("amber", "Amber", 0xFFCC7D00, 0xFFFFBC2E),
         PiksAppIcon("ink", "Ink", 0xFF1E2030, 0xFF9AA1B9),
     )
 
-    val defaultChoice = PiksAppIconChoice(default, PiksAppIconTheme.AUTO)
+    val defaultChoice = PiksAppIconChoice(default, PiksAppIconTheme.DARK)
 
     val choices: List<PiksAppIconChoice> =
         all.flatMap { icon -> PiksAppIconTheme.entries.map { PiksAppIconChoice(icon, it) } }

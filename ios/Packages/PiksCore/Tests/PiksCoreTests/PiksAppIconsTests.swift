@@ -2,7 +2,8 @@ import XCTest
 @testable import PiksCore
 
 final class PiksAppIconsTests: XCTestCase {
-    private let blue = PiksAppIcons.standard
+    private let crimson = PiksAppIcons.standard
+    private let blue = PiksAppIcons.choice(forAlternateName: "AppIconBlue").icon
     private let coral = PiksAppIcons.choice(forAlternateName: "AppIconCoral").icon
 
     private func locked(_ tier: String, current: PiksAppIcon = PiksAppIcons.standard, isAdmin: Bool = false) -> [String] {
@@ -11,20 +12,21 @@ final class PiksAppIconsTests: XCTestCase {
             .map(\.id)
     }
 
-    func testListsTheEightColorsWithBlueAsTheDefault() {
+    func testListsTheEightColorsWithCrimsonDarkAsTheDefault() {
         XCTAssertEqual(
             PiksAppIcons.all.map(\.name),
-            ["Piks blue", "Blush", "Coral", "Crimson", "Violet", "Green", "Amber", "Ink"]
+            ["Crimson", "Piks blue", "Blush", "Coral", "Violet", "Green", "Amber", "Ink"]
         )
-        XCTAssertEqual(blue.id, "blue")
-        XCTAssertEqual(PiksAppIcons.standardChoice, PiksAppIconChoice(icon: blue, theme: .auto))
+        XCTAssertEqual(crimson.id, "crimson")
+        XCTAssertEqual(PiksAppIcons.standardChoice, PiksAppIconChoice(icon: crimson, theme: .dark))
     }
 
-    func testEveryChoiceHasItsOwnIconSetAndAutoKeepsTheFirstNames() {
+    func testEveryChoiceHasItsOwnIconSetAndDefaultUsesAppIcon() {
         func names(_ icon: PiksAppIcon) -> [String?] {
             PiksAppIconTheme.allCases.map { PiksAppIconChoice(icon: icon, theme: $0).alternateIconName }
         }
-        XCTAssertEqual(names(blue), [nil, "AppIconBlueLight", "AppIconBlueDark"])
+        XCTAssertEqual(names(crimson), ["AppIconCrimson", "AppIconCrimsonLight", nil])
+        XCTAssertEqual(names(blue), ["AppIconBlue", "AppIconBlueLight", "AppIconBlueDark"])
         XCTAssertEqual(names(coral), ["AppIconCoral", "AppIconCoralLight", "AppIconCoralDark"])
         XCTAssertEqual(Set(PiksAppIcons.choices.map(\.alternateIconName)).count, 24)
     }
@@ -64,7 +66,7 @@ final class PiksAppIconsTests: XCTestCase {
     }
 
     func testFreeAndUnknownTiersOnlyGetTheDefault() {
-        let others = PiksAppIcons.all.map(\.id).filter { $0 != "blue" }
+        let others = PiksAppIcons.all.map(\.id).filter { $0 != "crimson" }
         XCTAssertEqual(locked("free"), others)
         XCTAssertEqual(locked("enterprise"), others)
     }
@@ -72,19 +74,19 @@ final class PiksAppIconsTests: XCTestCase {
     func testAnEndedPlanKeepsTheCurrentColorAndCanGoBackToTheDefault() {
         let ids = locked("free", current: coral)
         XCTAssertFalse(ids.contains("coral"))
-        XCTAssertFalse(ids.contains("blue"))
+        XCTAssertFalse(ids.contains("crimson"))
         XCTAssertEqual(ids.count, 6)
     }
 
     func testColorsAreHiddenOnSelfHostedServersExceptForAdmins() {
-        XCTAssertEqual(PiksAppIcons.listed(current: blue, isCloudServer: true, isAdmin: false), PiksAppIcons.all)
-        XCTAssertEqual(PiksAppIcons.listed(current: blue, isCloudServer: false, isAdmin: true), PiksAppIcons.all)
-        XCTAssertEqual(PiksAppIcons.listed(current: blue, isCloudServer: false, isAdmin: false), [])
+        XCTAssertEqual(PiksAppIcons.listed(current: crimson, isCloudServer: true, isAdmin: false), PiksAppIcons.all)
+        XCTAssertEqual(PiksAppIcons.listed(current: crimson, isCloudServer: false, isAdmin: true), PiksAppIcons.all)
+        XCTAssertEqual(PiksAppIcons.listed(current: crimson, isCloudServer: false, isAdmin: false), [])
     }
 
     func testALeftoverColorOnASelfHostedServerCanStillBeReset() {
         let listed = PiksAppIcons.listed(current: coral, isCloudServer: false, isAdmin: false)
-        XCTAssertEqual(listed, [blue, coral])
+        XCTAssertEqual(listed, [crimson, coral])
         XCTAssertFalse(listed.contains { PiksAppIcons.isLocked($0, current: coral, tier: "free", isAdmin: false) })
     }
 }

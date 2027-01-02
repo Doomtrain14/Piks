@@ -7,26 +7,31 @@ import org.junit.Test
 import java.io.File
 
 class PiksAppIconsTest {
-    private val blue = PiksAppIcons.default
+    private val crimson = PiksAppIcons.default
+    private val blue = PiksAppIcons.all.first { it.id == "blue" }
     private val coral = PiksAppIcons.all.first { it.id == "coral" }
 
-    private fun locked(tier: String, current: PiksAppIcon = blue, isAdmin: Boolean = false) =
+    private fun locked(tier: String, current: PiksAppIcon = crimson, isAdmin: Boolean = false) =
         PiksAppIcons.all.filter { PiksAppIcons.isLocked(it, current, tier, isAdmin) }.map { it.id }
 
     @Test
-    fun `lists the eight colors with blue as the default`() {
+    fun `lists the eight colors with crimson dark as the default`() {
         assertEquals(
-            listOf("Piks blue", "Blush", "Coral", "Crimson", "Violet", "Green", "Amber", "Ink"),
+            listOf("Crimson", "Piks blue", "Blush", "Coral", "Violet", "Green", "Amber", "Ink"),
             PiksAppIcons.all.map { it.name },
         )
-        assertEquals("blue", blue.id)
-        assertEquals(blue, PiksAppIcons.all.first())
+        assertEquals("crimson", crimson.id)
+        assertEquals(crimson, PiksAppIcons.all.first())
+        assertEquals(PiksAppIconChoice(crimson, PiksAppIconTheme.DARK), PiksAppIcons.defaultChoice)
     }
 
     @Test
     fun `launcher entries keep their names so home screen icons survive updates`() {
         fun alias(icon: PiksAppIcon, theme: PiksAppIconTheme) = PiksAppIconChoice(icon, theme).launcherAlias
-        assertEquals("MainActivity", alias(blue, PiksAppIconTheme.AUTO))
+        assertEquals("MainActivity", alias(crimson, PiksAppIconTheme.DARK))
+        assertEquals("AppIconCrimson", alias(crimson, PiksAppIconTheme.AUTO))
+        assertEquals("AppIconCrimsonLight", alias(crimson, PiksAppIconTheme.LIGHT))
+        assertEquals("AppIconBlue", alias(blue, PiksAppIconTheme.AUTO))
         assertEquals("AppIconBlueLight", alias(blue, PiksAppIconTheme.LIGHT))
         assertEquals("AppIconCoral", alias(coral, PiksAppIconTheme.AUTO))
         assertEquals("AppIconCoralDark", alias(coral, PiksAppIconTheme.DARK))
@@ -54,7 +59,7 @@ class PiksAppIconsTest {
 
     @Test
     fun `free and unknown tiers only get the default`() {
-        val others = PiksAppIcons.all.map { it.id } - "blue"
+        val others = PiksAppIcons.all.map { it.id } - "crimson"
         assertEquals(others, locked("free"))
         assertEquals(others, locked("enterprise"))
     }
@@ -63,21 +68,21 @@ class PiksAppIconsTest {
     fun `an ended plan keeps the current color and can go back to the default`() {
         val locked = locked("free", current = coral)
         assertFalse("coral" in locked)
-        assertFalse("blue" in locked)
+        assertFalse("crimson" in locked)
         assertEquals(6, locked.size)
     }
 
     @Test
     fun `colors are hidden on self-hosted servers except for admins`() {
-        assertEquals(PiksAppIcons.all, PiksAppIcons.listed(blue, isCloudServer = true, isAdmin = false))
-        assertEquals(PiksAppIcons.all, PiksAppIcons.listed(blue, isCloudServer = false, isAdmin = true))
-        assertEquals(emptyList<PiksAppIcon>(), PiksAppIcons.listed(blue, isCloudServer = false, isAdmin = false))
+        assertEquals(PiksAppIcons.all, PiksAppIcons.listed(crimson, isCloudServer = true, isAdmin = false))
+        assertEquals(PiksAppIcons.all, PiksAppIcons.listed(crimson, isCloudServer = false, isAdmin = true))
+        assertEquals(emptyList<PiksAppIcon>(), PiksAppIcons.listed(crimson, isCloudServer = false, isAdmin = false))
     }
 
     @Test
     fun `a leftover color on a self-hosted server can still be reset`() {
         val listed = PiksAppIcons.listed(coral, isCloudServer = false, isAdmin = false)
-        assertEquals(listOf(blue, coral), listed)
+        assertEquals(listOf(crimson, coral), listed)
         assertTrue(listed.none { PiksAppIcons.isLocked(it, coral, "free", isAdmin = false) })
     }
 
@@ -90,10 +95,11 @@ class PiksAppIconsTest {
             .associate { attribute(it, "name") to listOf(attribute(it, "enabled"), attribute(it, "icon")) }
         assertEquals(
             PiksAppIcons.choices.associate { choice ->
-                val name = if (choice.icon == blue && choice.theme == PiksAppIconTheme.AUTO) "" else "_${choice.icon.id}"
-                val look = if (choice.theme == PiksAppIconTheme.AUTO) "" else "_${choice.theme.label.lowercase()}"
+                val isDefault = choice == PiksAppIcons.defaultChoice
+                val name = if (isDefault) "" else "_${choice.icon.id}"
+                val look = if (isDefault || choice.theme == PiksAppIconTheme.AUTO) "" else "_${choice.theme.label.lowercase()}"
                 ".${choice.launcherAlias}" to
-                    listOf((choice == PiksAppIcons.defaultChoice).toString(), "@mipmap/ic_launcher$name$look")
+                    listOf(isDefault.toString(), "@mipmap/ic_launcher$name$look")
             },
             entries,
         )
