@@ -127,6 +127,7 @@ public struct ShareAlbumSheet: View {
                                 }
                             }
                             .disabled(busy || PiksAlbumSharing.cleanUsername(inviteUsername).isEmpty)
+                            .toastsAvoid()
                         } header: {
                             Text("Invite by Username")
                         } footer: {
@@ -203,6 +204,7 @@ public struct ShareAlbumSheet: View {
                                 }
                             }
                             .disabled(busy)
+                            .toastsAvoid()
                         } header: {
                             HStack {
                                 Text("Create Public Link")
@@ -244,6 +246,7 @@ public struct ShareAlbumSheet: View {
                                         .buttonStyle(.borderless)
                                     }
                                 }
+                                .toastsAvoid()
                             }
                         }
 
@@ -293,6 +296,7 @@ public struct ShareAlbumSheet: View {
                                         .buttonStyle(.borderless)
                                         .accessibilityLabel("Delete link")
                                     }
+                                    .toastsAvoid()
                                 }
                             }
                         }
@@ -481,6 +485,7 @@ public struct ShareAlbumSheet: View {
             }
         }
         .padding(.vertical, 6)
+        .toastsAvoid()
     }
 
     private func recipientRow(_ r: AlbumShareRecipient, hasEncryptedItems: Bool) -> some View {
@@ -547,6 +552,7 @@ public struct ShareAlbumSheet: View {
             }
         }
         .padding(.vertical, 6)
+        .toastsAvoid()
     }
 
     private func permBadge(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {

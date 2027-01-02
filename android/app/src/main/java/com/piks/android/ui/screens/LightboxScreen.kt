@@ -11,7 +11,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.view.HapticFeedbackConstants
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -93,7 +92,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.piks.android.ui.components.PiksBottomSheet
+import com.piks.android.ui.components.toastsStayClear
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -171,6 +171,7 @@ import com.piks.android.ui.components.PiksDeleteForeverDialog
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksTagEditorSection
 import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.components.LocalPiksToasts
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.viewmodel.DownloadProgressState
 import kotlinx.coroutines.Dispatchers
@@ -213,6 +214,7 @@ fun LightboxScreen(
     onCommentOnPhoto: ((MediaItem) -> Unit)? = null,
 ) {
     val accentColor = PiksThemeColors.current.accent
+    val toasts = LocalPiksToasts.current
     val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
@@ -272,11 +274,7 @@ fun LightboxScreen(
                 context.startActivity(Intent.createChooser(shareIntent, "Share ${prepared.filename}"))
             } catch (e: Exception) {
                 shareProgress = null
-                Toast.makeText(
-                    context,
-                    e.message ?: "Unable to share media",
-                    Toast.LENGTH_SHORT,
-                ).show()
+                toasts.show(e.message ?: "Unable to share media")
             }
         }
     }
@@ -580,7 +578,8 @@ fun LightboxScreen(
             exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { it / 3 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .toastsStayClear(),
         ) {
             Column(
                 modifier = Modifier
@@ -729,7 +728,7 @@ fun LightboxScreen(
                 if (!cam.isNullOrBlank() && cam.length <= 24) add(cam.trim())
             }
         }
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showTagSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,
@@ -797,7 +796,7 @@ fun LightboxScreen(
             }
         }
 
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showInfoSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,
@@ -1240,6 +1239,7 @@ private fun ZoomablePhotoPage(
                 is FullResLoadState.Error -> {
                     Row(
                         modifier = Modifier
+                            .toastsStayClear()
                             .clip(RoundedCornerShape(999.dp))
                             .background(Color(0xFFE11D48).copy(alpha = 0.88f))
                             .clickable { reloadTick += 1 }
@@ -1867,6 +1867,7 @@ private fun VideoLightboxPage(
                 modifier = Modifier
                     .widthIn(max = 560.dp)
                     .fillMaxWidth()
+                    .toastsStayClear()
                     .clip(RoundedCornerShape(999.dp))
                     .background(Color(0xFF14161B).copy(alpha = 0.82f))
                     .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
@@ -2062,6 +2063,7 @@ private fun VideoLightboxPage(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
+                        .toastsStayClear()
                         .background(
                             Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))),
                         )

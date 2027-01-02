@@ -313,10 +313,10 @@ public struct AlbumsScreen: View {
                 }
             }
         }
-        .sheet(isPresented: $showCreateAlbum) {
+        .piksSheet(isPresented: $showCreateAlbum) {
             CreateAlbumSheet(vm: vm)
         }
-        .sheet(item: $renamingAlbum) { album in
+        .piksSheet(item: $renamingAlbum) { album in
             EditAlbumSheet(vm: vm, album: album)
         }
         .alert(

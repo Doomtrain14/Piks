@@ -8,7 +8,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
 import android.provider.MediaStore
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -91,7 +90,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.piks.android.ui.components.PiksBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -1201,7 +1200,7 @@ fun SettingsScreen(
     // --- Focused Sub-Sheets & Dialogs ---
 
     if (showGridSheet) {
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showGridSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,
@@ -1311,7 +1310,7 @@ fun SettingsScreen(
     if (showDiagnosticsSheet && diagnostics != null) {
         var entries by remember { mutableStateOf(diagnostics.snapshot()) }
         val timeFmt = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showDiagnosticsSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,
@@ -1345,7 +1344,7 @@ fun SettingsScreen(
                                 val text = diagnostics.exportText()
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("Piks Diagnostics", text))
-                                Toast.makeText(context, "Diagnostics copied", Toast.LENGTH_SHORT).show()
+                                onShowToast("Diagnostics copied")
                             },
                         ) {
                             Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy logs", tint = c.accent)
@@ -1559,7 +1558,7 @@ fun SettingsScreen(
         } else {
             0f
         }
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showCacheSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,
@@ -1633,7 +1632,7 @@ fun SettingsScreen(
         } else {
             0f
         }
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showThumbCacheSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,
@@ -1713,7 +1712,7 @@ fun SettingsScreen(
     }
 
     if (showVaultSheet) {
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showVaultSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,
@@ -1810,7 +1809,7 @@ fun SettingsScreen(
     }
 
     if (showAppLockSheet) {
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showAppLockSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,
@@ -1895,7 +1894,7 @@ fun SettingsScreen(
     }
 
     if (showSmartSearchSheet) {
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showSmartSearchSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,
@@ -2279,7 +2278,7 @@ fun SettingsScreen(
     }
 
     if (showFreeUpSpaceSheet) {
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = {
                 if (localCleanupProgress == null) {
                     onClearLocalCleanupSummary()
@@ -3090,7 +3089,7 @@ fun FreeUpDeviceSpaceSheet(
         onSystemLocalCleanupResult(batch, result.resultCode == Activity.RESULT_OK)
     }
 
-    ModalBottomSheet(
+    PiksBottomSheet(
         onDismissRequest = {
             if (localCleanupProgress == null) {
                 onClearLocalCleanupSummary()

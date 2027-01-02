@@ -103,6 +103,7 @@ import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksSurfaceCard
 import com.piks.android.ui.components.PiksTextField
 import com.piks.android.ui.components.piksTopBarPadding
+import com.piks.android.ui.components.toastsStayClear
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.viewmodel.InitialSetupConfig
 
@@ -246,7 +247,7 @@ fun InitialSetupWizardScreen(
             ) {
                 // Top bar: brand + progress + Skip
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().toastsStayClear(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -286,7 +287,7 @@ fun InitialSetupWizardScreen(
 
                 // Animated step progress bar
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().toastsStayClear(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

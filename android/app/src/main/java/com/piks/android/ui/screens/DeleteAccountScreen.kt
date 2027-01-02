@@ -3,7 +3,6 @@ package com.piks.android.ui.screens
 import android.os.Build
 import android.view.Window
 import android.view.WindowManager
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -51,7 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -79,6 +77,10 @@ import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksSurfaceCard
 import com.piks.android.ui.components.PiksTextField
 import com.piks.android.ui.components.PiksTypedConfirmation
+import com.piks.android.ui.components.toastsStayClear
+import com.piks.android.ui.components.PiksToastPage
+import com.piks.android.ui.components.LocalPiksToasts
+import com.piks.android.ui.components.toastsAvoid
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.viewmodel.AccountDeletionState
 
@@ -114,51 +116,53 @@ fun DeleteAccountScreen(
             }
         }
         Surface(modifier = Modifier.fillMaxSize(), color = c.canvas, contentColor = c.ink) {
-            Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onClose, enabled = !state.busy) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Back to Settings",
-                            tint = if (state.busy) c.subtle else c.ink,
+            PiksToastPage(atTop = true) {
+                Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().toastsStayClear().padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onClose, enabled = !state.busy) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Back to Settings",
+                                tint = if (state.busy) c.subtle else c.ink,
+                            )
+                        }
+                        Text(
+                            text = "Delete Account",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = c.ink,
+                            modifier = Modifier.semantics { heading() },
                         )
                     }
-                    Text(
-                        text = "Delete Account",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = c.ink,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                }
-                Box(
-                    modifier = Modifier.fillMaxSize().verticalScroll(scrollState),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .widthIn(max = 560.dp)
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .padding(top = 4.dp, bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    Box(
+                        modifier = Modifier.fillMaxSize().verticalScroll(scrollState),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
-                        val info = state.info
-                        when {
-                            state.loading -> Loading()
-                            state.loadError != null -> LoadError(state.loadError, onRetry)
-                            state.blocked != null -> BlockedMessage(state.blocked, info)
-                            info != null -> DeletionForm(
-                                state = state,
-                                info = info,
-                                username = username,
-                                onChooseCheck = onChooseCheck,
-                                onGoogleSignIn = onGoogleSignIn,
-                                onSubmit = onSubmit,
-                                onCheckAgain = onCheckAgain,
-                            )
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 560.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(top = 4.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            val info = state.info
+                            when {
+                                state.loading -> Loading()
+                                state.loadError != null -> LoadError(state.loadError, onRetry)
+                                state.blocked != null -> BlockedMessage(state.blocked, info)
+                                info != null -> DeletionForm(
+                                    state = state,
+                                    info = info,
+                                    username = username,
+                                    onChooseCheck = onChooseCheck,
+                                    onGoogleSignIn = onGoogleSignIn,
+                                    onSubmit = onSubmit,
+                                    onCheckAgain = onCheckAgain,
+                                )
+                            }
                         }
                     }
                 }
@@ -483,7 +487,7 @@ private fun WideButton(
 ) {
     val c = PiksThemeColors.current
     val shape = RoundedCornerShape(8.dp)
-    val modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+    val modifier = Modifier.fillMaxWidth().toastsAvoid().heightIn(min = 48.dp)
     val label: @Composable () -> Unit = {
         if (loading) {
             CircularProgressIndicator(
@@ -517,13 +521,13 @@ private fun WideButton(
 
 @Composable
 private fun rememberLinkOpener(): (String) -> Unit {
-    val context = LocalContext.current
+    val toasts = LocalPiksToasts.current
     val uriHandler = LocalUriHandler.current
     return { url ->
         try {
             uriHandler.openUri(url)
         } catch (_: IllegalArgumentException) {
-            Toast.makeText(context, "No browser found to open this page.", Toast.LENGTH_LONG).show()
+            toasts.show("No browser found to open this page.")
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.piks.android.data.api
 
 import com.piks.android.crypto.AndroidKeyStoreHelper
+import com.piks.android.data.prefs.PiksCloudAddress
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -10,7 +11,7 @@ import okhttp3.HttpUrl
 import java.util.concurrent.ConcurrentHashMap
 
 @Serializable
-private data class StoredCookie(
+internal data class StoredCookie(
     val name: String,
     val value: String,
     val expiresAt: Long,
@@ -103,12 +104,7 @@ class SessionCookieJar(
         val raw = keyStore.getString(PREF_COOKIES) ?: return
         try {
             val list = json.decodeFromString<List<StoredCookie>>(raw)
-            val now = System.currentTimeMillis()
-            for (sc in list) {
-                if (sc.expiresAt > now) {
-                    cache["${sc.domain}|${sc.path}|${sc.name}"] = sc
-                }
-            }
+            cache.putAll(usableCookies(list, System.currentTimeMillis()))
         } catch (_: Exception) {
             keyStore.remove(PREF_COOKIES)
         }
@@ -125,5 +121,17 @@ class SessionCookieJar(
 
     companion object {
         private const val PREF_COOKIES = "piks_session_cookies_v1"
+
+        /** Cookies that still count, by key. A sign-in from an old Piks Cloud address carries over to today's. */
+        internal fun usableCookies(stored: List<StoredCookie>, now: Long): Map<String, StoredCookie> {
+            val usable = LinkedHashMap<String, StoredCookie>()
+            for (sc in stored) {
+                if (sc.expiresAt <= now) continue
+                val host = PiksCloudAddress.currentHost(sc.domain)
+                val key = "$host|${sc.path}|${sc.name}"
+                if (host == sc.domain) usable[key] = sc else usable.putIfAbsent(key, sc.copy(domain = host))
+            }
+            return usable
+        }
     }
 }

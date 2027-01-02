@@ -9,6 +9,19 @@ private struct StoredCookie: Codable {
     let secure: Bool
     let httpOnly: Bool
     let hostOnly: Bool
+
+    func onHost(_ host: String) -> StoredCookie {
+        StoredCookie(
+            name: name,
+            value: value,
+            expiresAtMs: expiresAtMs,
+            domain: host,
+            path: path,
+            secure: secure,
+            httpOnly: httpOnly,
+            hostOnly: hostOnly
+        )
+    }
 }
 
 /// Persistent Keychain-backed cookie jar storing the Piks HttpOnly session cookie (piks_session).
@@ -135,7 +148,12 @@ public final class SessionCookieStore: @unchecked Sendable {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         lock.lock()
         for sc in list where sc.expiresAtMs > nowMs {
-            cache["\(sc.domain)|\(sc.path)|\(sc.name)"] = sc
+            // A sign-in from an old Piks Cloud address carries over to today's, unless there is a newer one
+            let host = PiksCloudAddress.currentHost(sc.domain)
+            let key = "\(host)|\(sc.path)|\(sc.name)"
+            if host == sc.domain || cache[key] == nil {
+                cache[key] = sc.onHost(host)
+            }
         }
         lock.unlock()
     }

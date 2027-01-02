@@ -99,7 +99,7 @@ public struct LibraryScreen: View {
             Task { await vm.scanLocalCleanup(clearSummary: false) }
             refreshMapSnapshotIfNeeded()
         }
-        .sheet(isPresented: $showFreeUpSpaceSheet, onDismiss: {
+        .piksSheet(isPresented: $showFreeUpSpaceSheet, onDismiss: {
             if vm.localCleanupProgress == nil { vm.localCleanupSummary = nil }
         }) {
             libraryFreeUpSpaceSheet
@@ -604,6 +604,7 @@ public struct LibraryScreen: View {
         .padding(.vertical, 10)
         .background(c.surface)
         .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+        .toastsStayClear()
     }
 
     private var libraryFreeUpSpaceSheet: some View {
@@ -1053,6 +1054,7 @@ private struct LibraryPeopleSubView: View {
             .padding(.vertical, 10)
             .background(c.surface)
             .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+            .toastsStayClear()
 
             ZStack {
                 if let person = activePerson {
@@ -1418,7 +1420,7 @@ private struct LibraryPeopleSubView: View {
                 if selectedPerson?.id == old { selectedPerson = nil }
             }
         }
-        .sheet(item: $fixingMediaItem) { item in
+        .piksSheet(item: $fixingMediaItem) { item in
             let source = activePerson
             let otherNamed = vm.container.faceClustering.people.filter { p in
                 !p.name.isEmpty && p.id != source?.id
@@ -1582,7 +1584,7 @@ private struct LibraryPeopleSubView: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: $coverPickerPerson) { target in
+        .piksSheet(item: $coverPickerPerson) { target in
             let choices = vm.loadedPhotos(of: target)
             NavigationStack {
                 ScrollView {
@@ -1655,7 +1657,7 @@ private struct LibraryPeopleSubView: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: $renamingPerson) { target in
+        .piksSheet(item: $renamingPerson) { target in
             let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
             let existingNamed = vm.container.faceClustering.people
                 .filter { $0.id != target.id && !$0.name.isEmpty }
@@ -1842,6 +1844,7 @@ private struct LibraryDuplicatesSubView: View {
             .padding(.vertical, 10)
             .background(c.surface)
             .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+            .toastsStayClear()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -2028,6 +2031,7 @@ private struct LibraryLargeFilesSubView: View {
             .padding(.vertical, 10)
             .background(c.surface)
             .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+            .toastsStayClear()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -2272,6 +2276,7 @@ private struct LibraryDeviceFoldersSubView: View {
             .padding(.vertical, 10)
             .background(c.surface)
             .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+            .toastsStayClear()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {

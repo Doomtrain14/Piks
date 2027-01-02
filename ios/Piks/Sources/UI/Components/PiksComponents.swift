@@ -330,6 +330,7 @@ public struct PiksPrimaryButton: View {
         }
         .disabled(disabled || loading)
         .buttonStyle(.plain)
+        .toastsAvoid()
     }
 }
 
@@ -362,6 +363,7 @@ public struct PiksSecondaryButton: View {
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
+        .toastsAvoid()
     }
 }
 
@@ -613,114 +615,6 @@ public struct ShimmerBlock: View {
                     phase = 1.5
                 }
             }
-    }
-}
-
-// MARK: - Global 5-Second Undo Countdown Toast Banner
-
-public struct ToastBannerState: Equatable, Identifiable {
-    public let id: Int64
-    public let message: String
-    public let undoLabel: String?
-    public let durationMs: Int64
-    public let expiresAtMs: Int64
-    public let onUndo: (() -> Void)?
-
-    public static func == (lhs: ToastBannerState, rhs: ToastBannerState) -> Bool {
-        lhs.id == rhs.id && lhs.message == rhs.message && lhs.expiresAtMs == rhs.expiresAtMs
-    }
-}
-
-public struct PiksToastBanner: View {
-    @Environment(\.piksColors) private var c
-    let toast: ToastBannerState
-    let onDismiss: () -> Void
-
-    @State private var remainingSec: Int = 5
-
-    private var hasUndo: Bool {
-        toast.undoLabel != nil && toast.onUndo != nil
-    }
-
-    public var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(toast.message)
-                    .font(.piks(13.5, weight: .medium))
-                    .foregroundStyle(c.ink)
-                    .lineLimit(2)
-                Spacer(minLength: 4)
-                if let undoLabel = toast.undoLabel, let onUndo = toast.onUndo {
-                    Button {
-                        PiksHaptics.tap()
-                        onDismiss()
-                        onUndo()
-                    } label: {
-                        Text("\(undoLabel) (\(max(1, remainingSec))s)")
-                            .font(.piks(12.5, weight: .bold))
-                            .foregroundStyle(c.accentInk)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(c.accentSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(c.accent.opacity(0.35), lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-                Button {
-                    PiksHaptics.tap()
-                    onDismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.piks(13, weight: .semibold))
-                        .foregroundStyle(c.subtle)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss")
-            }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
-            .padding(.vertical, 10)
-
-            // Smooth 60-120fps GPU-driven linear countdown bar
-            if hasUndo {
-                TimelineView(.animation) { timeline in
-                    let nowMs = timeline.date.timeIntervalSince1970 * 1000.0
-                    let remMs = max(0.0, Double(toast.expiresAtMs) - nowMs)
-                    let frac = min(1.0, max(0.0, remMs / Double(max(1, toast.durationMs))))
-                    ZStack(alignment: .leading) {
-                        Rectangle().fill(c.surfaceSubtle)
-                        Rectangle()
-                            .fill(c.accent)
-                            .scaleEffect(x: CGFloat(frac), y: 1.0, anchor: .leading)
-                    }
-                    .frame(height: 3)
-                }
-            }
-        }
-        .background(c.surfaceRaised)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.borderStrong, lineWidth: 1))
-        .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
-        .padding(.horizontal, 14)
-        .task(id: toast.id) {
-            while !Task.isCancelled {
-                let now = Int64(Date().timeIntervalSince1970 * 1000)
-                let rem = max(0, toast.expiresAtMs - now)
-                let nextSec = max(1, Int(ceil(Double(rem) / 1000.0)))
-                if remainingSec != nextSec { remainingSec = nextSec }
-                if rem <= 0 {
-                    onDismiss()
-                    break
-                }
-                try? await Task.sleep(nanoseconds: 200_000_000)
-            }
-        }
     }
 }
 

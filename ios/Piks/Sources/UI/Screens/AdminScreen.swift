@@ -127,10 +127,10 @@ public struct AdminScreen: View {
         .onAppear {
             syncPolicyInputs(vm.adminSettings)
         }
-        .sheet(isPresented: $showCreateUser) {
+        .piksSheet(isPresented: $showCreateUser) {
             AdminCreateUserSheet(vm: vm)
         }
-        .sheet(item: $managingUser) { target in
+        .piksSheet(item: $managingUser) { target in
             AdminManageUserSheet(vm: vm, targetUser: target)
         }
     }

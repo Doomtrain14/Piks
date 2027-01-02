@@ -1,6 +1,5 @@
 package com.piks.android.ui.screens
 
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,6 +76,8 @@ import com.piks.android.ui.components.PiksSecondaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksSurfaceCard
 import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.components.toastsStayClear
+import com.piks.android.ui.components.LocalPiksToasts
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.viewmodel.GoogleSignInResult
 import kotlinx.coroutines.launch
@@ -195,6 +196,7 @@ fun AuthScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(16.dp)
+                .toastsStayClear()
                 .size(38.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(c.surface.copy(alpha = 0.85f))
@@ -734,7 +736,7 @@ private fun OwnServerCard(
 @Composable
 private fun SignInNoticeCard(notice: PiksSignInNotice) {
     val c = PiksThemeColors.current
-    val context = LocalContext.current
+    val toasts = LocalPiksToasts.current
     val uriHandler = LocalUriHandler.current
     val shape = RoundedCornerShape(8.dp)
     Column(
@@ -764,7 +766,7 @@ private fun SignInNoticeCard(notice: PiksSignInNotice) {
                     try {
                         uriHandler.openUri(url)
                     } catch (_: IllegalArgumentException) {
-                        Toast.makeText(context, "No browser found to open this page.", Toast.LENGTH_LONG).show()
+                        toasts.show("No browser found to open this page.")
                     }
                 },
                 contentPadding = PaddingValues(0.dp),

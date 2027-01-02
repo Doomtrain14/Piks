@@ -316,6 +316,14 @@ public final class SettingsStore: @unchecked Sendable {
         defaults.set(normalized, forKey: Keys.serverUrl)
     }
 
+    /// Saves today's Piks Cloud address when this iPhone still has an old one. True only when it did.
+    public func moveToCurrentCloudAddress() -> Bool {
+        let saved = defaults.string(forKey: Keys.serverUrl) ?? ""
+        guard saved != Self.normalizeServerUrl(saved) else { return false }
+        setServerUrl(saved)
+        return true
+    }
+
     public func setThemeMode(_ mode: ThemeMode) {
         themeMode = mode
         defaults.set(mode.rawValue, forKey: Keys.themeMode)
@@ -631,7 +639,7 @@ public final class SettingsStore: @unchecked Sendable {
                 trimmed = String(trimmed[..<hostStart]) + rest.lowercased()
             }
         }
-        return trimmed
+        return PiksCloudAddress.current(trimmed)
     }
 
     public static func normalizeAccountKey(_ accountKey: String) -> String {

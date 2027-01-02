@@ -109,12 +109,15 @@ private struct PiksRootView: View {
                     .transition(.opacity)
             } else if vm.user == nil {
                 AuthScreen(vm: vm)
+                    .piksToastPage(atTop: true)
                     .transition(.opacity)
             } else if vm.user?.needsUsername == true {
                 ChooseUsernameScreen(vm: vm)
+                    .piksToastPage(atTop: true)
                     .transition(.opacity)
             } else if vm.showInitialSetupWizard {
                 InitialSetupWizardScreen(vm: vm)
+                    .piksToastPage(atTop: true)
                     .transition(.opacity)
             } else {
                 PiksAppShell(vm: vm)
@@ -125,6 +128,7 @@ private struct PiksRootView: View {
                 let sourceItems = vm.customLightboxItems ?? vm.displayedItems
                 if !sourceItems.isEmpty {
                     LightboxScreen(vm: vm, items: sourceItems, initialIndex: lbIndex)
+                        .piksToastPage()
                         .transition(
                             .asymmetric(
                                 insertion: .scale(scale: 0.94).combined(with: .opacity),
@@ -141,6 +145,7 @@ private struct PiksRootView: View {
                 // The chat slides itself in and out (see AlbumChatSheet) so its messages move with the page
                 AlbumChatSheet(vm: vm, album: chat.album, initialMedia: chat.media)
                     .id(chat.id)
+                    .piksToastPage(atTop: true)
                     .transition(.identity)
                     .zIndex(60)
             }
@@ -148,29 +153,9 @@ private struct PiksRootView: View {
             // Delete Account, above everything that belongs to the account and below the Vault and App Lock
             if let deletion = vm.accountDeletion.state, let user = vm.user {
                 DeleteAccountScreen(vm: vm, state: deletion, username: user.username)
+                    .piksToastPage(atTop: true)
                     .transition(.move(edge: .trailing))
                     .zIndex(70)
-            }
-
-            // Global 5-second Undo Toast Banner (iPad with sidebar: top right of the detail pane, below its header)
-            if let toast = vm.activeToast {
-                let atTop = usesIPadSidebar && vm.lightboxIndex == nil
-                VStack {
-                    if !atTop { Spacer() }
-                    PiksToastBanner(toast: toast) {
-                        if vm.activeToast?.id == toast.id {
-                            vm.activeToast = nil
-                        }
-                    }
-                    .frame(maxWidth: atTop ? 420 : .infinity)
-                    .padding(.bottom, atTop ? 0 : (vm.selectedIds.isEmpty ? 68 : 138))
-                    .padding(.top, atTop ? 58 : 0)
-                    .padding(.trailing, atTop ? 8 : 0)
-                    if atTop { Spacer() }
-                }
-                .frame(maxWidth: .infinity, alignment: atTop ? .trailing : .center)
-                .transition(.move(edge: atTop ? .top : .bottom).combined(with: .opacity))
-                .zIndex(80)
             }
 
             // Vault Unlock centered modal overlay (above Gallery, Drawer, and Lightbox)
@@ -179,29 +164,29 @@ private struct PiksRootView: View {
                     .transition(.opacity)
                     .zIndex(90)
             }
-
-            // App Lock Overlay (highest z-index)
-            if !vm.booting && minSplashDone && vm.isAppLocked && vm.user != nil {
+        }
+        .background {
+            AppLockWindow(
+                isShown: !vm.booting && minSplashDone && vm.isAppLocked && vm.user != nil,
+                style: effectiveDark ? .dark : .light
+            ) {
                 AppLockScreen(vm: vm)
-                    .transition(.opacity)
-                    .zIndex(100)
+                    .tint(colorTokens.accent)
+                    .environment(\.piksColors, colorTokens)
             }
         }
-        .environment(\.piksColors, colorTokens)
         .preferredColorScheme(preferredScheme)
         .tint(colorTokens.accent)
         .animation(.easeInOut(duration: 0.25), value: vm.booting || !minSplashDone)
         .animation(.easeInOut(duration: 0.2), value: vm.lightboxIndex != nil)
         .animation(.easeInOut(duration: 0.25), value: vm.accountDeletion.state != nil)
-        .animation(.easeInOut(duration: 0.2), value: vm.activeToast?.id)
         .animation(.easeInOut(duration: 0.18), value: vm.showVaultUnlockOverlay)
-        .animation(.easeInOut(duration: 0.2), value: vm.isAppLocked)
         .task {
             // Give the logo a full clean moment to draw itself (matching Android)
             try? await Task.sleep(nanoseconds: 1_550_000_000)
             minSplashDone = true
         }
-        .sheet(item: $vm.activeSheet, onDismiss: { vm.flushPendingSheetAfterDismiss() }) { sheet in
+        .piksSheet(item: $vm.activeSheet, onDismiss: { vm.flushPendingSheetAfterDismiss() }) { sheet in
             let isDarkStudioSheet: Bool = {
                 if case .photoEditor = sheet { return true }
                 return false
@@ -229,6 +214,10 @@ private struct PiksRootView: View {
             .environment(\.piksColors, colorTokens)
             .preferredColorScheme(isDarkStudioSheet ? .dark : preferredScheme)
         }
+        // After the sheet, so that it gets these as well
+        .environment(\.piksColors, colorTokens)
+        .environment(\.piksToasts, vm.toasts)
+        .environment(vm)
     }
 
     /// Exact 1:1 Android splash screen: self-drawing logo + "piks." + "Private. Fast. Simple." (no spinner)

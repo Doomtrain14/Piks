@@ -70,6 +70,10 @@ public final class AppContainer: @unchecked Sendable {
             let fallback = FileManager.default.temporaryDirectory.appendingPathComponent("piks_fallback.sqlite")
             self.database = try! PiksDatabase(dbURL: fallback)
         }
+        if settingsStore.moveToCurrentCloudAddress() {
+            // The old address turned these uploads away, which counts as failed for good
+            database.requeueFailedAndPaused()
+        }
 
         let settingsRef = self.settingsStore
         self.api = PiksApiClient(cookieStore: cookieStore) {

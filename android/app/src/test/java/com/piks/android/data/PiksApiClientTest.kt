@@ -197,18 +197,18 @@ class PiksApiClientTest {
 
     @Test
     fun normalizeServerUrlLowercasesSchemeAndHostForAvatarFetching() {
-        assertEquals("https://piks.doomtrain.org", SettingsStore.normalizeServerUrl("Https://piks.doomtrain.org/"))
+        assertEquals("https://photos.example.org", SettingsStore.normalizeServerUrl("Https://photos.example.org/"))
         assertEquals("http://192.168.1.5:8080", SettingsStore.normalizeServerUrl("HTTP://192.168.1.5:8080///"))
         assertEquals("https://piks.example.com/SubPath", SettingsStore.normalizeServerUrl("HTTPS://Piks.Example.COM/SubPath/"))
         assertEquals("https://piks.example.com", SettingsStore.normalizeServerUrl("Piks.Example.com"))
         assertEquals(
-            "https://piks.doomtrain.org|u1",
-            SettingsStore.normalizeAccountKey("Https://piks.doomtrain.org/|u1"),
+            "https://photos.example.org|u1",
+            SettingsStore.normalizeAccountKey("Https://photos.example.org/|u1"),
         )
 
-        val mixedCaseApi = PiksApiClient(OkHttpClient()) { "Https://Piks.Doomtrain.Org/" }
+        val mixedCaseApi = PiksApiClient(OkHttpClient()) { "Https://Photos.Example.Org/" }
         assertEquals(
-            "https://piks.doomtrain.org/api/auth/avatar/user-1?v=2026-12-13",
+            "https://photos.example.org/api/auth/avatar/user-1?v=2026-12-13",
             mixedCaseApi.userAvatarUrl("user-1", "2026-12-13"),
         )
     }

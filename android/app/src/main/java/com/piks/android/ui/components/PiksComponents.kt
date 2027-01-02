@@ -224,7 +224,7 @@ fun PiksPrimaryButton(
     Button(
         onClick = onClick,
         enabled = enabled && !loading,
-        modifier = modifier.height(PiksControlHeight),
+        modifier = modifier.toastsAvoid().height(PiksControlHeight),
         shape = RoundedCornerShape(6.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (danger) c.danger else c.accent,
@@ -261,7 +261,7 @@ fun PiksSecondaryButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(PiksControlHeight),
+        modifier = modifier.toastsAvoid().height(PiksControlHeight),
         shape = RoundedCornerShape(6.dp),
         border = BorderStroke(1.dp, if (danger) c.danger.copy(alpha = 0.35f) else c.borderStrong),
         colors = ButtonDefaults.outlinedButtonColors(

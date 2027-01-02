@@ -77,6 +77,7 @@ struct DeleteAccountScreen: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 4)
+        .toastsStayClear()
     }
 
     @ViewBuilder

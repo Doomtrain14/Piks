@@ -1,6 +1,5 @@
 package com.piks.android.ui.components
 
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -12,7 +11,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
@@ -37,7 +35,7 @@ fun PiksLegalLinks(modifier: Modifier = Modifier) {
 
 @Composable
 private fun WebLink(label: String, url: String) {
-    val context = LocalContext.current
+    val toasts = LocalPiksToasts.current
     val uriHandler = LocalUriHandler.current
     Box(modifier = Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
         Text(
@@ -46,7 +44,7 @@ private fun WebLink(label: String, url: String) {
                     try {
                         uriHandler.openUri(url)
                     } catch (_: IllegalArgumentException) {
-                        Toast.makeText(context, "No browser found to open this page.", Toast.LENGTH_LONG).show()
+                        toasts.show("No browser found to open this page.")
                     }
                 }
                 withLink(link) { append(label) }

@@ -317,7 +317,7 @@ public final class PiksViewModel {
     @ObservationIgnored private var notificationPollTask: Task<Void, Never>? = nil
     @ObservationIgnored private var notificationsUnsupportedOnServer = false
     public var bulkTransferProgress: BulkTransferProgress? = nil
-    public var activeToast: ToastBannerState? = nil
+    public let toasts = PiksToasts()
     public var isOnline = true
     public var serverUnreachable = false
     public var pendingSharedFileURLs: [URL] = []
@@ -4466,14 +4466,14 @@ public final class PiksViewModel {
     ) {
         toastSeq += 1
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        activeToast = ToastBannerState(
+        toasts.show(ToastBannerState(
             id: toastSeq,
             message: message,
             undoLabel: undoLabel,
             durationMs: durationMs,
             expiresAtMs: now + durationMs,
             onUndo: onUndo
-        )
+        ))
     }
 
     public func refreshLocalDbSnapshots() {

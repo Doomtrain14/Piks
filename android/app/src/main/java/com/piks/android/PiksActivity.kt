@@ -45,9 +45,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.SideEffect
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -72,19 +72,15 @@ import com.piks.android.media.SearchRanker
 import com.piks.android.media.SearchRelevance
 import com.piks.android.media.SearchableDetails
 import com.piks.android.media.matchesSearchFilters
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
 import com.piks.android.ui.components.AnimatedPiksLogo
 import com.piks.android.ui.components.LocalBottomBarClearance
 import com.piks.android.ui.components.LocalTopBarClearance
 import com.piks.android.ui.components.NavSection
 import com.piks.android.ui.components.PiksAppShell
 import com.piks.android.ui.components.PiksPasswordConfirmDialog
-import com.piks.android.ui.components.PiksToastBanner
-import com.piks.android.ui.components.PiksHeaderHeight
-import com.piks.android.ui.components.PiksShellLayout
-import com.piks.android.ui.components.currentPiksShellLayout
-import com.piks.android.ui.components.piksTopBarPadding
+import com.piks.android.ui.components.LocalPiksToasts
+import com.piks.android.ui.components.PiksToastPage
+import com.piks.android.ui.components.PiksToasts
 import com.piks.android.ui.components.requestGoogleIdToken
 import com.piks.android.ui.screens.AdminScreen
 import com.piks.android.ui.screens.AlbumChatSheet
@@ -112,6 +108,8 @@ import com.piks.android.ui.screens.VaultUnlockDialog
 import com.piks.android.ui.theme.PiksTheme
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.viewmodel.PiksViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class PiksActivity : FragmentActivity() {
     private val viewModel: PiksViewModel by viewModels {
@@ -139,11 +137,16 @@ class PiksActivity : FragmentActivity() {
             val themeMode by viewModel.themeMode.collectAsState()
             val accentColorHex by viewModel.accentColorHex.collectAsState()
             PiksTheme(themeMode = themeMode, accentColorHex = accentColorHex) {
-                PiksRootApp(
-                    viewModel = viewModel,
-                    pendingSharedUris = pendingSharedUris,
-                    onConsumeSharedUris = { pendingSharedUris = emptyList() },
-                )
+                val toast = remember { viewModel.state.map { it.activeToast }.distinctUntilChanged() }
+                    .collectAsState(null)
+                val toasts = remember { PiksToasts(toast, viewModel::showToast, viewModel::dismissToast) }
+                CompositionLocalProvider(LocalPiksToasts provides toasts) {
+                    PiksRootApp(
+                        viewModel = viewModel,
+                        pendingSharedUris = pendingSharedUris,
+                        onConsumeSharedUris = { pendingSharedUris = emptyList() },
+                    )
+                }
             }
         }
     }
@@ -307,14 +310,6 @@ private fun PiksRootApp(
         )
     }
 
-    val snackbarHostState = remember { SnackbarHostState() }
-
-    LaunchedEffect(Unit) {
-        viewModel.toastEvents.collect { msg ->
-            snackbarHostState.showSnackbar(msg)
-        }
-    }
-
     // Open Upload Sheet for incoming Android Share-sheet URIs so the user can review & confirm before uploading
     LaunchedEffect(pendingSharedUris, state.user?.id, state.showInitialSetupWizard) {
         val currentUser = state.user
@@ -452,27 +447,29 @@ private fun PiksRootApp(
 
     val user = state.user
     if (user == null) {
-        AuthScreen(
-            initialServerUrl = state.serverUrl,
-            setupStatus = state.setupStatus,
-            serverConnected = state.serverConnected,
-            serverConnecting = state.serverConnecting,
-            serverError = state.serverError,
-            lastCheckedServerUrl = state.lastCheckedServerUrl,
-            serverCheckLatencyMs = state.serverCheckLatencyMs,
-            authSubmitting = state.authSubmitting,
-            authError = state.authError,
-            notice = state.signInNotice,
-            onConnectServer = viewModel::checkServer,
-            onLogin = viewModel::login,
-            onRegister = viewModel::register,
-            onGoogleSignIn = { serverUrl, idToken, displayName ->
-                viewModel.signInWithGoogle(serverUrl, idToken, displayName)
-            },
-            onAuthError = viewModel::setAuthError,
-            onSuppressNextAppLock = { viewModel.container.appLockManager.suppressNextLockOnce() },
-            onToggleTheme = viewModel::toggleTheme,
-        )
+        PiksToastPage(atTop = true) {
+            AuthScreen(
+                initialServerUrl = state.serverUrl,
+                setupStatus = state.setupStatus,
+                serverConnected = state.serverConnected,
+                serverConnecting = state.serverConnecting,
+                serverError = state.serverError,
+                lastCheckedServerUrl = state.lastCheckedServerUrl,
+                serverCheckLatencyMs = state.serverCheckLatencyMs,
+                authSubmitting = state.authSubmitting,
+                authError = state.authError,
+                notice = state.signInNotice,
+                onConnectServer = viewModel::checkServer,
+                onLogin = viewModel::login,
+                onRegister = viewModel::register,
+                onGoogleSignIn = { serverUrl, idToken, displayName ->
+                    viewModel.signInWithGoogle(serverUrl, idToken, displayName)
+                },
+                onAuthError = viewModel::setAuthError,
+                onSuppressNextAppLock = { viewModel.container.appLockManager.suppressNextLockOnce() },
+                onToggleTheme = viewModel::toggleTheme,
+            )
+        }
         return
     }
 
@@ -618,31 +615,35 @@ private fun PiksRootApp(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (user.needsUsername) {
-            com.piks.android.ui.screens.ChooseUsernameScreen(
-                suggestedUsername = user.username,
-                onCheckAvailable = viewModel::checkUsernameAvailable,
-                onConfirmUsername = viewModel::updateUsername,
-                onLogout = viewModel::logout,
-            )
+            PiksToastPage(atTop = true) {
+                com.piks.android.ui.screens.ChooseUsernameScreen(
+                    suggestedUsername = user.username,
+                    onCheckAvailable = viewModel::checkUsernameAvailable,
+                    onConfirmUsername = viewModel::updateUsername,
+                    onLogout = viewModel::logout,
+                )
+            }
         } else if (state.showInitialSetupWizard) {
-            InitialSetupWizardScreen(
-                displayName = user.displayName.ifBlank { user.username },
-                vaultStatus = vaultStatus,
-                requireEncryption = user.requireEncryption,
-                canUseBiometrics = remember { viewModel.canUseBiometrics() },
-                hasExistingPin = remember { viewModel.hasAppLockPin() },
-                deviceFolders = state.deviceFolders,
-                loadingFolders = state.loadingFolders,
-                initialMaxCacheSizeMb = maxCacheSizeMb,
-                initialMaxThumbCacheSizeMb = maxThumbCacheSizeMb,
-                initialSmartSearchEnabled = smartSearchEnabled,
-                initialSmartSearchWifiOnly = smartSearchWifiOnly,
-                onLoadDeviceFolders = viewModel::loadDeviceFolders,
-                onOpenVaultSetup = viewModel::openVaultSetup,
-                onOpenVaultUnlock = viewModel::openVaultUnlock,
-                onFinish = viewModel::completeInitialSetup,
-                onSkip = viewModel::skipInitialSetup,
-            )
+            PiksToastPage(atTop = true) {
+                InitialSetupWizardScreen(
+                    displayName = user.displayName.ifBlank { user.username },
+                    vaultStatus = vaultStatus,
+                    requireEncryption = user.requireEncryption,
+                    canUseBiometrics = remember { viewModel.canUseBiometrics() },
+                    hasExistingPin = remember { viewModel.hasAppLockPin() },
+                    deviceFolders = state.deviceFolders,
+                    loadingFolders = state.loadingFolders,
+                    initialMaxCacheSizeMb = maxCacheSizeMb,
+                    initialMaxThumbCacheSizeMb = maxThumbCacheSizeMb,
+                    initialSmartSearchEnabled = smartSearchEnabled,
+                    initialSmartSearchWifiOnly = smartSearchWifiOnly,
+                    onLoadDeviceFolders = viewModel::loadDeviceFolders,
+                    onOpenVaultSetup = viewModel::openVaultSetup,
+                    onOpenVaultUnlock = viewModel::openVaultUnlock,
+                    onFinish = viewModel::completeInitialSetup,
+                    onSkip = viewModel::skipInitialSetup,
+                )
+            }
         } else {
         val activeDownloads = state.downloadQueue.filter { it.status.isActive }
         val activeDownloadCount = activeDownloads.size
@@ -689,7 +690,6 @@ private fun PiksRootApp(
             onOpenDownloads = viewModel::openDownloadsSheet,
             onToggleTheme = viewModel::toggleTheme,
             onLogout = viewModel::logout,
-            snackbarHostState = snackbarHostState,
             mainOverlayActive = state.chatTargetAlbum != null,
             liquidGlassEnabled = liquidGlassEnabled,
             showUploadFab = state.selectedIds.isEmpty() &&
@@ -710,35 +710,37 @@ private fun PiksRootApp(
             ) {
                 val chatAlbum = state.chatTargetAlbum ?: lastChatAlbum[0]
                 if (chatAlbum != null) key(chatAlbum.id) {
-                    AlbumChatSheet(
-                        album = chatAlbum,
-                        currentUserId = user.id,
-                        initialMedia = state.chatAttachedMedia,
-                        vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
-                        shareKeyVersion = shareKeyVersion,
-                        imageLoader = viewModel.container.imageLoader,
-                        avatarUrlFor = { userId, updatedAt ->
-                            if (state.serverUrl.isNotBlank()) {
-                                viewModel.container.api.userAvatarUrl(userId, updatedAt)
-                            } else {
-                                null
-                            }
-                        },
-                        onLoadComments = viewModel::loadAlbumComments,
-                        cachedConversation = remember(chatAlbum.id) { viewModel.cachedAlbumComments(chatAlbum.id) },
-                        pageSettled = transition.currentState == EnterExitState.Visible,
-                        onPostComment = viewModel::postAlbumComment,
-                        onDeleteComment = viewModel::deleteAlbumComment,
-                        onToggleReaction = viewModel::toggleCommentReaction,
-                        onDecryptComment = viewModel::decryptAlbumComment,
-                        realtimeEvents = viewModel.realtimeEvents,
-                        sseConnected = state.sseConnected,
-                        onMarkRead = viewModel::markAlbumCommentsRead,
-                        onOpenMedia = viewModel::openMediaFromChat,
-                        onShowToast = viewModel::showToast,
-                        onTyping = viewModel::sendTyping,
-                        onDismiss = viewModel::closeAlbumChat,
-                    )
+                    PiksToastPage(atTop = true) {
+                        AlbumChatSheet(
+                            album = chatAlbum,
+                            currentUserId = user.id,
+                            initialMedia = state.chatAttachedMedia,
+                            vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
+                            shareKeyVersion = shareKeyVersion,
+                            imageLoader = viewModel.container.imageLoader,
+                            avatarUrlFor = { userId, updatedAt ->
+                                if (state.serverUrl.isNotBlank()) {
+                                    viewModel.container.api.userAvatarUrl(userId, updatedAt)
+                                } else {
+                                    null
+                                }
+                            },
+                            onLoadComments = viewModel::loadAlbumComments,
+                            cachedConversation = remember(chatAlbum.id) { viewModel.cachedAlbumComments(chatAlbum.id) },
+                            pageSettled = transition.currentState == EnterExitState.Visible,
+                            onPostComment = viewModel::postAlbumComment,
+                            onDeleteComment = viewModel::deleteAlbumComment,
+                            onToggleReaction = viewModel::toggleCommentReaction,
+                            onDecryptComment = viewModel::decryptAlbumComment,
+                            realtimeEvents = viewModel.realtimeEvents,
+                            sseConnected = state.sseConnected,
+                            onMarkRead = viewModel::markAlbumCommentsRead,
+                            onOpenMedia = viewModel::openMediaFromChat,
+                            onShowToast = viewModel::showToast,
+                            onTyping = viewModel::sendTyping,
+                            onDismiss = viewModel::closeAlbumChat,
+                        )
+                    }
                 }
             }
             },
@@ -1367,79 +1369,54 @@ private fun PiksRootApp(
                 val activeSharedAlbum = activeAlbum?.takeIf { it.isSharedWithMe }
                 val activeCommentableAlbum = activeAlbum?.takeIf { it.isShared || it.isSharedWithMe }
                 val isViewingSharedAlbum = activeSharedAlbum != null
-                LightboxScreen(
-                    items = activeLightboxItems,
-                    initialIndex = lastLightboxIndex.coerceIn(0, activeLightboxItems.lastIndex),
-                    albums = state.albums,
-                    isTrashView = state.section == NavSection.TRASH && state.customLightboxItems == null,
-                    allowDelete = !isViewingSharedAlbum,
-                    allowDownload = activeSharedAlbum?.allowDownload ?: true,
-                    currentUserId = user.id,
-                    shareKeyVersion = shareKeyVersion,
-                    vaultStatus = vaultStatus,
-                    activeDownload = state.activeDownload,
-                    container = viewModel.container,
-                    onClose = viewModel::closeLightbox,
-                    onToggleFavorite = viewModel::toggleFavorite,
-                    onAddToAlbum = { viewModel.openAlbumPicker(listOf(it.id)) },
-                    onDownload = viewModel::downloadItem,
-                    onDelete = viewModel::deleteItem,
-                    canStartDeletingForever = { viewModel.canStartDeletingForever(setOf(it.id)) },
-                    onRestore = viewModel::restoreItem,
-                    onUpdateTags = viewModel::updateMediaTags,
-                    recentTags = recentTags,
-                    libraryTags = libraryTags,
-                    onEncryptedThumbGenerated = viewModel::markMediaHasThumb,
-                    onOpenVaultUnlock = viewModel::openVaultUnlock,
-                    onEditPhoto = viewModel::openPhotoEditor,
-                    onOpenDownloads = viewModel::openDownloadsSheet,
-                    onCommentOnPhoto = activeCommentableAlbum?.let { album ->
-                        { media -> viewModel.openAlbumChat(album, media) }
-                    },
-                )
+                PiksToastPage {
+                    LightboxScreen(
+                        items = activeLightboxItems,
+                        initialIndex = lastLightboxIndex.coerceIn(0, activeLightboxItems.lastIndex),
+                        albums = state.albums,
+                        isTrashView = state.section == NavSection.TRASH && state.customLightboxItems == null,
+                        allowDelete = !isViewingSharedAlbum,
+                        allowDownload = activeSharedAlbum?.allowDownload ?: true,
+                        currentUserId = user.id,
+                        shareKeyVersion = shareKeyVersion,
+                        vaultStatus = vaultStatus,
+                        activeDownload = state.activeDownload,
+                        container = viewModel.container,
+                        onClose = viewModel::closeLightbox,
+                        onToggleFavorite = viewModel::toggleFavorite,
+                        onAddToAlbum = { viewModel.openAlbumPicker(listOf(it.id)) },
+                        onDownload = viewModel::downloadItem,
+                        onDelete = viewModel::deleteItem,
+                        canStartDeletingForever = { viewModel.canStartDeletingForever(setOf(it.id)) },
+                        onRestore = viewModel::restoreItem,
+                        onUpdateTags = viewModel::updateMediaTags,
+                        recentTags = recentTags,
+                        libraryTags = libraryTags,
+                        onEncryptedThumbGenerated = viewModel::markMediaHasThumb,
+                        onOpenVaultUnlock = viewModel::openVaultUnlock,
+                        onEditPhoto = viewModel::openPhotoEditor,
+                        onOpenDownloads = viewModel::openDownloadsSheet,
+                        onCommentOnPhoto = activeCommentableAlbum?.let { album ->
+                            { media -> viewModel.openAlbumChat(album, media) }
+                        },
+                    )
+                }
             }
         }
 
         // Full-screen non-destructive In-App Photo Editor overlay
         state.editingMedia?.let { editItem ->
-            PhotoEditorScreen(
-                item = editItem,
-                container = viewModel.container,
-                onSaveToPiks = viewModel::uploadEditedPhotoCopy,
-                onSaveToDevice = viewModel::saveEditedPhotoToDevice,
-                onClose = viewModel::closePhotoEditor,
-            )
+            PiksToastPage {
+                PhotoEditorScreen(
+                    item = editItem,
+                    container = viewModel.container,
+                    onSaveToPiks = viewModel::uploadEditedPhotoCopy,
+                    onSaveToDevice = viewModel::saveEditedPhotoToDevice,
+                    onClose = viewModel::closePhotoEditor,
+                )
+            }
         }
         }
-
-        // Global floating toast banner with live 5s Undo countdown (works over both gallery & Lightbox)
-        val toastBottomPad = when {
-            state.showInitialSetupWizard || state.lightboxIndex != null || state.editingMedia != null -> 20.dp
-            state.selectedIds.isNotEmpty() -> 182.dp
-            else -> 76.dp
-        }
-        // Tablets: toasts sit at the top right of the main pane, just below the header
-        val toastAtTop = currentPiksShellLayout() != PiksShellLayout.BOTTOM_BAR &&
-            !state.showInitialSetupWizard && state.lightboxIndex == null && state.editingMedia == null
-        PiksToastBanner(
-            toast = state.activeToast,
-            onDismiss = viewModel::dismissToast,
-            fromTop = toastAtTop,
-            modifier = if (toastAtTop) {
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .piksTopBarPadding()
-                    .padding(top = PiksHeaderHeight + 10.dp, end = 4.dp)
-                    .widthIn(max = 440.dp)
-                    .zIndex(30f)
-            } else {
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = toastBottomPad)
-                    .zIndex(30f)
-            },
-        )
     }
 
     // Transfers (Uploads & Downloads) Bottom Sheet

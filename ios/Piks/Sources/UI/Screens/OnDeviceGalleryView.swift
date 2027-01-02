@@ -208,6 +208,7 @@ public struct OnDeviceFolderDetailView: View {
                     .overlay(alignment: .bottom) {
                         Rectangle().fill(c.border).frame(height: 1)
                     }
+                    .toastsStayClear()
 
                     if vm.loadingOnDeviceFolderItems && items.isEmpty {
                         HStack {
@@ -403,6 +404,7 @@ private struct LocalDeviceLightboxOverlay: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
+                .toastsStayClear()
                 .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom))
 
                 Spacer()
@@ -443,6 +445,7 @@ private struct LocalDeviceLightboxOverlay: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
+                    .toastsStayClear()
                     .background(LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom))
                 }
             }

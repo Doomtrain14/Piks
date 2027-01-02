@@ -382,6 +382,18 @@ class SettingsStore(private val context: Context) {
         context.piksDataStore.edit { it[KEY_SERVER_URL] = normalized }
     }
 
+    /** Saves today's Piks Cloud address when this phone still has an old one. True only when it did. */
+    suspend fun moveToCurrentCloudAddress(): Boolean {
+        var moved = false
+        context.piksDataStore.edit { prefs ->
+            val saved = prefs[KEY_SERVER_URL].orEmpty()
+            val current = normalizeServerUrl(saved)
+            moved = saved != current
+            if (moved) prefs[KEY_SERVER_URL] = current
+        }
+        return moved
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         context.piksDataStore.edit { it[KEY_THEME_MODE] = mode.key }
     }
@@ -654,7 +666,7 @@ class SettingsStore(private val context: Context) {
                         trimmed.substring(pathStart)
                 }
             }
-            return trimmed
+            return PiksCloudAddress.current(trimmed)
         }
 
         fun normalizeAccountKey(accountKey: String): String {

@@ -149,12 +149,12 @@ public struct LightboxScreen: View {
                 vm.lightboxIndex = currentIndex
             }
         }
-        .sheet(isPresented: $showInfoSheet) {
+        .piksSheet(isPresented: $showInfoSheet) {
             if let item = currentItem {
                 LightboxInfoSheet(item: item, vm: vm, canEditTags: !isTrashView && isOwnItem(item) && (!item.isEncrypted || vm.vault.isUnlocked()))
             }
         }
-        .sheet(isPresented: $showTagSheet) {
+        .piksSheet(isPresented: $showTagSheet) {
             if let item = currentItem {
                 let decMeta = item.isEncrypted ? vm.vault.getCachedMetadata(mediaId: item.id) : nil
                 let currentTags = decMeta?.tags ?? item.tags
@@ -312,6 +312,7 @@ public struct LightboxScreen: View {
             .clipShape(Capsule())
         }
         .buttonStyle(.plain)
+        .toastsStayClear()
         .padding(.bottom, 8)
     }
 
@@ -441,6 +442,7 @@ public struct LightboxScreen: View {
             .padding(.bottom, 4)
         }
         .padding(.top, 10)
+        .toastsStayClear()
         .background(
             LinearGradient(
                 colors: [.clear, .black.opacity(0.55), .black.opacity(0.88)],
@@ -733,6 +735,7 @@ private struct LightboxPageContent: View {
                                         .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
+                                .toastsStayClear()
                                 .padding(.bottom, chromeVisible ? (hasFilmstrip ? 142 : 78) : 22)
                             }
                         }
@@ -973,6 +976,7 @@ private struct PiksVideoPlaybackSurface: View {
                         .frame(maxWidth: 560)
                         .background(Capsule().fill(Color(hex: 0x14161B).opacity(0.84)))
                         .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                        .toastsStayClear()
                         .padding(.horizontal, 14)
                         .padding(.bottom, hasFilmstrip ? 138 : 74)
                     }
@@ -1129,6 +1133,7 @@ private struct PiksVideoPlaybackSurface: View {
                             }
                             .padding(.horizontal, 18)
                             .padding(.vertical, 14)
+                            .toastsStayClear()
                             .background(
                                 LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
                                     .ignoresSafeArea(edges: .bottom)

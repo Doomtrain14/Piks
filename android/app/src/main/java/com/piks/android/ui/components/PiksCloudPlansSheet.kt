@@ -37,7 +37,6 @@ import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -86,7 +85,7 @@ fun PiksCloudPlansSheet(
         defaultFreeQuotaBytes = defaultFreeQuotaBytes,
     )
     val freeQuotaLabel = SetupStatusResponse.formatCompactQuota(defaultFreeQuotaBytes)
-    ModalBottomSheet(
+    PiksBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = c.surface,
         contentColor = c.ink,

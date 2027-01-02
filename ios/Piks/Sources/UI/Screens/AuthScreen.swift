@@ -520,6 +520,7 @@ public struct AuthScreen: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(c.border, lineWidth: 1))
             }
             .buttonStyle(.plain)
+            .toastsStayClear()
             .padding(16)
             .accessibilityLabel("Toggle theme")
         }

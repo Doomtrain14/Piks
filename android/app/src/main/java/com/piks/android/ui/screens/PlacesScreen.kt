@@ -48,7 +48,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.piks.android.ui.components.PiksBottomSheet
+import com.piks.android.ui.components.toastsStayClear
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -517,6 +518,7 @@ fun PlacesScreen(
                     top = 10.dp + LocalTopBarClearance.current,
                     bottom = 10.dp,
                 )
+                .toastsStayClear()
                 .clip(RoundedCornerShape(999.dp))
                 .background(c.surface.copy(alpha = 0.92f))
                 .border(1.dp, c.border, RoundedCornerShape(999.dp))
@@ -556,7 +558,8 @@ fun PlacesScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = 16.dp + LocalBottomBarClearance.current),
+                .padding(end = 12.dp, bottom = 16.dp + LocalBottomBarClearance.current)
+                .toastsStayClear(),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -707,7 +710,7 @@ fun PlacesScreen(
                 }
             }
         }
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { selectedCluster = null },
             containerColor = c.surface,
             contentColor = c.ink,

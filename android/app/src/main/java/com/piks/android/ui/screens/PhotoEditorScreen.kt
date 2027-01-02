@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.view.HapticFeedbackConstants
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -118,6 +117,8 @@ import com.piks.android.media.PhotoFilterPreset
 import com.piks.android.media.PiksMediaCache
 import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.piksTopBarPadding
+import com.piks.android.ui.components.toastsStayClear
+import com.piks.android.ui.components.LocalPiksToasts
 import com.piks.android.ui.theme.PiksThemeColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -154,6 +155,7 @@ fun PhotoEditorScreen(
     onClose: () -> Unit,
 ) {
     val accentColor = PiksThemeColors.current.accent
+    val toasts = LocalPiksToasts.current
     val context = LocalContext.current
     val density = LocalDensity.current
     val view = LocalView.current
@@ -344,7 +346,7 @@ fun PhotoEditorScreen(
                 }
                 action(outFile, outName)
             } catch (t: Throwable) {
-                Toast.makeText(context, t.message ?: "Export failed", Toast.LENGTH_SHORT).show()
+                toasts.show(t.message ?: "Export failed")
             } finally {
                 exporting = false
             }
@@ -786,6 +788,7 @@ fun PhotoEditorScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .toastsStayClear()
                 .background(Color(0xFF141418))
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

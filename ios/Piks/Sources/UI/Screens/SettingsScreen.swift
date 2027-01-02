@@ -19,6 +19,9 @@ public struct SettingsScreen: View {
     @State private var showThumbCacheSheet = false
     @State private var showCloudPlansSheet = false
     @State private var showVaultSheet = false
+    @State private var showVaultSetupSheet = false
+    @State private var showRotatePassphraseSheet = false
+    @State private var pendingRotatePassphrase = false
     @State private var showAppLockSheet = false
     @State private var showSmartSearchSheet = false
     @State private var showRegroupPeopleOptions = false
@@ -137,44 +140,40 @@ public struct SettingsScreen: View {
                 avatarPickerItem = nil
             }
         }
-        .sheet(isPresented: $showEditProfile) { editProfileSheet }
-        .sheet(isPresented: $showCustomAccent) { customAccentSheet }
-        .sheet(isPresented: $showCacheSheet) { mediaCacheSheet }
-        .sheet(isPresented: $showThumbCacheSheet) { thumbCacheSheet }
-        .sheet(isPresented: $showCloudPlansSheet) {
+        .piksSheet(isPresented: $showEditProfile) { editProfileSheet }
+        .piksSheet(isPresented: $showCustomAccent) { customAccentSheet }
+        .piksSheet(isPresented: $showCacheSheet) { mediaCacheSheet }
+        .piksSheet(isPresented: $showThumbCacheSheet) { thumbCacheSheet }
+        .piksSheet(isPresented: $showCloudPlansSheet) {
             PiksCloudPlansSheet(vm: vm, isPresented: $showCloudPlansSheet)
         }
-        .sheet(isPresented: $showVaultSheet) { vaultSettingsSheet }
-        .sheet(isPresented: $showAppLockSheet) { appLockSettingsSheet }
-        .sheet(isPresented: $showSmartSearchSheet) { smartSearchSettingsSheet }
-        .sheet(isPresented: $showFreeUpSpaceSheet, onDismiss: {
+        .piksSheet(isPresented: $showVaultSheet, onDismiss: {
+            if pendingRotatePassphrase {
+                pendingRotatePassphrase = false
+                showRotatePassphraseSheet = true
+            }
+        }) { vaultSettingsSheet }
+        .piksSheet(isPresented: $showVaultSetupSheet) { VaultSetupSheet(vm: vm) }
+        .piksSheet(isPresented: $showRotatePassphraseSheet) { VaultRotatePassphraseSheet(vm: vm) }
+        .piksSheet(isPresented: $showAppLockSheet) { appLockSettingsSheet }
+        .piksSheet(isPresented: $showSmartSearchSheet) { smartSearchSettingsSheet }
+        .piksSheet(isPresented: $showFreeUpSpaceSheet, onDismiss: {
             if vm.localCleanupProgress == nil {
                 vm.localCleanupSummary = nil
             }
         }) { freeUpSpaceSheet }
-        .sheet(isPresented: $showFolderStructureSheet) { folderStructureSheet }
-        .sheet(isPresented: $showChangePassword) { changePasswordSheet }
-        .sheet(isPresented: $showChangeUsername) { changeUsernameSheet }
+        .piksSheet(isPresented: $showFolderStructureSheet) { folderStructureSheet }
+        .piksSheet(isPresented: $showChangePassword) { changePasswordSheet }
+        .piksSheet(isPresented: $showChangeUsername) { changeUsernameSheet }
         .alert("Administrator accounts cannot be deleted", isPresented: $showAdminDeleteBlockedAlert) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Deleting an administrator account from Delete Account is not permitted.")
         }
-        .alert("Remove profile photo?", isPresented: $showRemoveAvatarConfirm) {
-            Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) {
-                Task {
-                    await vm.deleteAvatar()
-                    showEditProfile = false
-                }
-            }
-        } message: {
-            Text("Your account initials will be shown instead until you upload a new photo.")
-        }
-        .sheet(item: $pinSheetMode) { mode in pinActionSheet(mode: mode) }
-        .sheet(isPresented: $showDiagnostics) { diagnosticsSheet }
-        .sheet(isPresented: $showGridSheet) { photoGridSheet }
-        .sheet(isPresented: $showMessageNotifications) {
+        .piksSheet(item: $pinSheetMode) { mode in pinActionSheet(mode: mode) }
+        .piksSheet(isPresented: $showDiagnostics) { diagnosticsSheet }
+        .piksSheet(isPresented: $showGridSheet) { photoGridSheet }
+        .piksSheet(isPresented: $showMessageNotifications) {
             MessageNotificationsSheet(vm: vm) { showMessageNotifications = false }
         }
         .alert("Sign Out?", isPresented: $showSignOutConfirm) {
@@ -751,7 +750,7 @@ public struct SettingsScreen: View {
                 badge: vaultBadge
             ) {
                 if vm.vault.status == .notSetup {
-                    vm.showVaultSetup = true
+                    showVaultSetupSheet = true
                 } else {
                     showVaultSheet = true
                 }
@@ -1085,6 +1084,18 @@ public struct SettingsScreen: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showEditProfile = false } }
             }
+            // On this sheet, because Settings can't show an alert while the sheet covers it
+            .alert("Remove profile photo?", isPresented: $showRemoveAvatarConfirm) {
+                Button("Cancel", role: .cancel) {}
+                Button("Remove", role: .destructive) {
+                    Task {
+                        await vm.deleteAvatar()
+                        showEditProfile = false
+                    }
+                }
+            } message: {
+                Text("Your account initials will be shown instead until you upload a new photo.")
+            }
         }
         .presentationDetents([.medium])
     }
@@ -1323,8 +1334,8 @@ public struct SettingsScreen: View {
                             }
                             if !(vm.user?.authKeyVersion == 1 && (vm.user?.hasPassword ?? true)) {
                                 PiksSecondaryButton(title: "Change Passphrase", icon: "key.horizontal") {
+                                    pendingRotatePassphrase = true
                                     showVaultSheet = false
-                                    vm.showRotatePassphrase = true
                                 }
                             }
                         }

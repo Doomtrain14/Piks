@@ -134,6 +134,7 @@ public struct PlacesScreen: View {
                 .clipShape(Capsule())
                 .overlay(Capsule().stroke(c.border, lineWidth: 1))
                 .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+                .toastsStayClear()
                 .padding(.top, 10)
                 .padding(.horizontal, 12)
 
@@ -229,6 +230,7 @@ public struct PlacesScreen: View {
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
                         .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
                     }
+                    .toastsStayClear()
                     .padding(.trailing, 12)
                     .padding(.bottom, 16)
                 }
@@ -271,7 +273,7 @@ public struct PlacesScreen: View {
                 .padding(.horizontal, 28)
             }
         }
-        .sheet(item: $selectedCluster) { cluster in
+        .piksSheet(item: $selectedCluster) { cluster in
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {

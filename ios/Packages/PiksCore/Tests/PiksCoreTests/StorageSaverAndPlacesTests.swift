@@ -151,9 +151,9 @@ final class StorageSaverAndPlacesTests: XCTestCase {
     func testSettingsNormalizationHelpers() {
         XCTAssertEqual(SettingsStore.normalizeServerUrl("piks.example.com/"), "https://piks.example.com")
         XCTAssertEqual(SettingsStore.normalizeServerUrl("http://192.168.1.5:3000///"), "http://192.168.1.5:3000")
-        XCTAssertEqual(SettingsStore.normalizeServerUrl("Https://Piks.Doomtrain.Org/"), "https://piks.doomtrain.org")
+        XCTAssertEqual(SettingsStore.normalizeServerUrl("Https://Photos.Example.Org/"), "https://photos.example.org")
         XCTAssertEqual(SettingsStore.normalizeServerUrl("HTTP://Piks.Example.COM:8080/SubPath/"), "http://piks.example.com:8080/SubPath")
-        XCTAssertEqual(SettingsStore.normalizeAccountKey("Https://piks.doomtrain.org/|u1"), "https://piks.doomtrain.org|u1")
+        XCTAssertEqual(SettingsStore.normalizeAccountKey("Https://photos.example.org/|u1"), "https://photos.example.org|u1")
         XCTAssertEqual(SettingsStore.normalizeAccentHex("448aff"), "#448AFF")
         XCTAssertNil(SettingsStore.normalizeAccentHex("#ZZZZZZ"))
     }

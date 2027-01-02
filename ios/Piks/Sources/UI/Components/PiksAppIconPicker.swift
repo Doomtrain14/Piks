@@ -52,7 +52,7 @@ struct PiksAppIconRow: View {
                 .accessibilityHint("Changes the app icon")
                 Rectangle().fill(c.border).frame(height: 1).padding(.horizontal, 14)
             }
-            .sheet(isPresented: $showSheet, onDismiss: runNextStep) {
+            .piksSheet(isPresented: $showSheet, onDismiss: runNextStep) {
                 PiksAppIconSheet(
                     current: current,
                     colors: PiksAppIcons.listed(current: current.icon, isCloudServer: isCloudServer, isAdmin: isAdmin),

@@ -83,6 +83,7 @@ import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.LocalPiksContentWidth
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.adaptiveGridColumns
+import com.piks.android.ui.components.toastsStayClear
 import com.piks.android.ui.theme.PiksThemeColors
 import java.time.Instant
 import java.time.LocalDate
@@ -237,6 +238,7 @@ fun OnDeviceFolderDetailView(
                                 placeable.place(-tileGap.roundToPx(), 0)
                             }
                         }
+                        .toastsStayClear()
                         .background(c.surface)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -569,6 +571,7 @@ fun OnDeviceFolderDetailView(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
+                        .toastsStayClear()
                         .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)))
                         .statusBarsPadding()
                         .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -608,6 +611,7 @@ fun OnDeviceFolderDetailView(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
+                            .toastsStayClear()
                             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))))
                             .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 14.dp),

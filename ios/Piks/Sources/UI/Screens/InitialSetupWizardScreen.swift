@@ -98,6 +98,7 @@ public struct InitialSetupWizardScreen: View {
             .padding(16)
             .background(c.surface)
             .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+            .toastsStayClear()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {

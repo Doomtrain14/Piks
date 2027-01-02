@@ -52,7 +52,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.piks.android.ui.components.PiksBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -1447,7 +1447,7 @@ private fun ManageUserBottomSheet(
     val parsedQuotaBytes = (quotaGb.toLongOrNull() ?: 0L) * BYTES_PER_GB
     val quotaPct = if (parsedQuotaBytes > 0L) ((user.usedBytes * 100L) / parsedQuotaBytes).toInt().coerceIn(0, 100) else null
 
-    ModalBottomSheet(
+    PiksBottomSheet(
         onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
         containerColor = c.surface,

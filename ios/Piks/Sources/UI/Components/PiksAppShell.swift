@@ -94,7 +94,7 @@ public struct PiksAppShell: View {
             }
         }
         .tint(c.accent)
-        .sheet(isPresented: $showProfileMenu) {
+        .piksSheet(isPresented: $showProfileMenu) {
             PiksProfileMenuSheet(
                 vm: vm,
                 onOpenUpload: {
@@ -129,11 +129,11 @@ public struct PiksAppShell: View {
             .presentationDragIndicator(.visible)
             .preferredColorScheme(sheetColorScheme)
         }
-        .sheet(isPresented: $showCloudPlans) {
+        .piksSheet(isPresented: $showCloudPlans) {
             PiksCloudPlansSheet(vm: vm, isPresented: $showCloudPlans)
                 .preferredColorScheme(sheetColorScheme)
         }
-        .sheet(isPresented: $showSettingsModal, onDismiss: {
+        .piksSheet(isPresented: $showSettingsModal, onDismiss: {
             if vm.section == .settings || vm.section == .backup || vm.section == .admin {
                 vm.navigate(to: .library)
             }
@@ -184,7 +184,7 @@ public struct PiksAppShell: View {
                 showAdminModal = false
             }
         }
-        .sheet(isPresented: $showAdminModal) {
+        .piksSheet(isPresented: $showAdminModal) {
             NavigationStack {
                 AdminScreen(vm: vm)
                     .navigationTitle("Administration")
@@ -361,6 +361,7 @@ public struct PiksAppShell: View {
                     if let chat = vm.chatTarget {
                         AlbumChatSheet(vm: vm, album: chat.album, initialMedia: chat.media)
                             .id(chat.id)
+                            .piksToastPage(atTop: true)
                             .transition(.identity)
                     }
                 }
@@ -477,6 +478,7 @@ public struct PiksAppShell: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(c.canvas)
+            .piksToastPage(atTop: usesSidebar)
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(
@@ -507,6 +509,7 @@ public struct PiksAppShell: View {
                 PlacesScreen(vm: vm)
             }
             .background(c.canvas)
+            .piksToastPage(atTop: usesSidebar)
             .navigationTitle("Places")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -534,6 +537,7 @@ public struct PiksAppShell: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(c.canvas)
+            .piksToastPage(atTop: usesSidebar)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -571,6 +575,7 @@ public struct PiksAppShell: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(c.canvas)
+            .piksToastPage(atTop: usesSidebar)
             .navigationTitle(settingsSubpageTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1333,6 +1338,7 @@ private struct PiksProfileMenuSheet: View {
                 .background(c.surfaceRaised)
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(c.border, lineWidth: 1))
+                .toastsAvoid()
 
                 VStack(spacing: 0) {
                     Text("App v\(appVersion) · Server v\(serverVer)")

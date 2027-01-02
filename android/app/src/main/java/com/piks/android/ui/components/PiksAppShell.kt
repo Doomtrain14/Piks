@@ -4,9 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -29,7 +27,6 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.ui.graphics.Shadow
@@ -101,7 +98,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ModalNavigationDrawer
@@ -119,8 +115,6 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
@@ -144,7 +138,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -169,7 +162,6 @@ import com.piks.android.data.api.UserProfile
 import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.viewmodel.BulkTransferProgress
-import com.piks.android.viewmodel.ToastBannerState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -229,7 +221,6 @@ fun PiksAppShell(
     onOpenDownloads: () -> Unit = {},
     onToggleTheme: () -> Unit,
     onLogout: () -> Unit,
-    snackbarHostState: SnackbarHostState,
     /** Full-height page over the main pane only (tablets keep the rail/sidebar visible), e.g. album chat. */
     mainOverlayActive: Boolean = false,
     mainOverlay: @Composable BoxScope.() -> Unit = {},
@@ -376,9 +367,10 @@ fun PiksAppShell(
             animationSpec = tween(260, easing = FastOutSlowInEasing),
             label = "glassBottomClearance",
         )
-        val activeBarHeightDp = if (liquidGlassEnabled) glassBarHeightDp else m3BarHeightDp
 
-        Box(
+        // On phones toasts float above the bottom bar; tablets show them at the top right of the main pane
+        PiksToastPage(
+            atTop = shellLayout != PiksShellLayout.BOTTOM_BAR,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
@@ -416,6 +408,7 @@ fun PiksAppShell(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .toastsStayClear()
                     .onSizeChanged { if (it.height > 0) topBarHeightPx = it.height },
             ) {
                 PiksTopBar(
@@ -504,6 +497,7 @@ fun PiksAppShell(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .toastsStayClear()
                     .onSizeChanged { if (it.height > 0) glassBarHeightPx = it.height },
             ) {
                 PiksLiquidGlassBottomBar(
@@ -534,6 +528,7 @@ fun PiksAppShell(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .toastsStayClear()
                     .onSizeChanged { if (it.height > 0) m3BarHeightPx = it.height },
             ) {
                 PiksMaterial3BottomBar(
@@ -567,24 +562,6 @@ fun PiksAppShell(
             }
 
             mainOverlay()
-
-            if (shellLayout == PiksShellLayout.BOTTOM_BAR) {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = if (showingPhoneBottomBar) activeBarHeightDp + 4.dp else navInset + 8.dp),
-                )
-            } else {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .piksTopBarPadding()
-                        .padding(top = PiksHeaderHeight + 8.dp, end = 8.dp)
-                        .widthIn(max = 440.dp),
-                )
-            }
         }
         }
         }
@@ -680,7 +657,7 @@ private fun PiksProfileMenuSheet(
     val videoFrac = (videoBytes / denom).coerceIn(0f, (1f - photoFrac).coerceAtLeast(0f))
     val serverVer = user.serverVersion?.takeIf { it.isNotBlank() } ?: BuildConfig.VERSION_NAME
 
-    ModalBottomSheet(
+    PiksBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = c.surface,
@@ -755,6 +732,7 @@ private fun PiksProfileMenuSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val toasts = LocalPiksToasts.current
                             val profileCtx = androidx.compose.ui.platform.LocalContext.current
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -775,7 +753,7 @@ private fun PiksProfileMenuSheet(
                                     modifier = Modifier.clickable {
                                         val cm = profileCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                         cm.setPrimaryClip(android.content.ClipData.newPlainText("Piks username", "@${user.username}"))
-                                        android.widget.Toast.makeText(profileCtx, "Copied @${user.username}", android.widget.Toast.LENGTH_SHORT).show()
+                                        toasts.show("Copied @${user.username}")
                                     },
                                 )
                             }
@@ -2704,151 +2682,6 @@ private fun DrawerNavItem(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (active) c.accentInk else c.subtle,
                 )
-            }
-        }
-    }
-}
-
-/**
- * Floating toast banner with optional inline Undo button + live 5s countdown and progress bar.
- */
-@Composable
-fun PiksToastBanner(
-    toast: ToastBannerState?,
-    onDismiss: (Long) -> Unit,
-    modifier: Modifier = Modifier,
-    /** Slides down from the top (tablet placement) instead of up from the bottom. */
-    fromTop: Boolean = false,
-) {
-    val c = PiksThemeColors.current
-    val progressAnim = remember(toast?.id) {
-        val initFrac = if (toast != null && toast.durationMs > 0L) {
-            ((toast.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L).toFloat() / toast.durationMs.toFloat())
-                .coerceIn(0f, 1f)
-        } else {
-            1f
-        }
-        Animatable(initFrac)
-    }
-    var secondsLeft by remember(toast?.id) {
-        val rem = if (toast != null) (toast.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) else 0L
-        mutableIntStateOf(((rem + 999L) / 1000L).toInt().coerceAtLeast(1))
-    }
-
-    LaunchedEffect(toast?.id) {
-        val current = toast ?: return@LaunchedEffect
-        if (current.undoLabel == null || current.onUndo == null) return@LaunchedEffect
-        val remaining = (current.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
-        if (remaining > 0L) {
-            // Smooth 60-120fps linear countdown animation on GPU
-            launch {
-                progressAnim.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(
-                        durationMillis = remaining.toInt(),
-                        easing = LinearEasing,
-                    ),
-                )
-            }
-            // Independently tick the integer second label without jittering the bar
-            while (true) {
-                val rem = (current.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
-                val nextSec = ((rem + 999L) / 1000L).toInt().coerceAtLeast(1)
-                if (secondsLeft != nextSec) secondsLeft = nextSec
-                if (rem <= 0L) break
-                delay(200L)
-            }
-        } else {
-            progressAnim.snapTo(0f)
-        }
-    }
-
-    AnimatedVisibility(
-        visible = toast != null,
-        enter = slideInVertically(initialOffsetY = { if (fromTop) -it / 2 else it / 2 }) + fadeIn(tween(150)),
-        exit = slideOutVertically(targetOffsetY = { if (fromTop) -it / 2 else it / 2 }) + fadeOut(tween(130)),
-        modifier = modifier,
-    ) {
-        val current = toast ?: return@AnimatedVisibility
-        val hasUndo = current.undoLabel != null && current.onUndo != null
-
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = c.surfaceRaised,
-            border = androidx.compose.foundation.BorderStroke(1.dp, c.borderStrong),
-            shadowElevation = 10.dp,
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = current.message,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.ink,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (hasUndo) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(c.accentSoft)
-                                .border(1.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                                .clickable {
-                                    onDismiss(current.id)
-                                    current.onUndo?.invoke()
-                                }
-                                .padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "${current.undoLabel} (${secondsLeft}s)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = c.accentInk,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = { onDismiss(current.id) },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Dismiss",
-                            tint = c.subtle,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-                if (hasUndo) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .background(c.surfaceSubtle),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    transformOrigin = TransformOrigin(0f, 0.5f)
-                                    scaleX = progressAnim.value
-                                }
-                                .background(c.accent),
-                        )
-                    }
-                }
             }
         }
     }

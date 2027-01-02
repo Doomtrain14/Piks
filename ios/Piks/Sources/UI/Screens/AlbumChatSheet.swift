@@ -625,6 +625,7 @@ public struct AlbumChatSheet: View {
         .frame(height: 50)
         .frame(maxWidth: .infinity)
         .background(c.surface.ignoresSafeArea(edges: .top))
+        .toastsStayClear()
         .overlay(alignment: .bottom) {
             Rectangle().fill(c.border).frame(height: 1)
         }

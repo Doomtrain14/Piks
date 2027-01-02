@@ -105,7 +105,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.piks.android.ui.components.PiksBottomSheet
+import com.piks.android.ui.components.toastsStayClear
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -632,6 +633,7 @@ fun GalleryScreen(
                                         placeable.place(-tileGap.roundToPx(), 0)
                                     }
                                 }
+                                .toastsStayClear()
                                 .background(c.surface)
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -684,6 +686,7 @@ fun GalleryScreen(
                                         placeable.place(-tileGap.roundToPx(), 0)
                                     }
                                 }
+                                .toastsStayClear()
                                 .background(c.surface),
                         ) {
                             Column(
@@ -1028,6 +1031,7 @@ fun GalleryScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .toastsStayClear()
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(c.surface)
@@ -1189,6 +1193,7 @@ fun GalleryScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .toastsStayClear()
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1630,7 +1635,8 @@ fun GalleryScreen(
                     top = 12.dp,
                     bottom = 12.dp + LocalBottomBarClearance.current,
                 )
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .toastsStayClear(),
         ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -1876,7 +1882,7 @@ fun GalleryScreen(
     }
 
     if (showFilterSheet) {
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showFilterSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,
@@ -2015,7 +2021,7 @@ fun GalleryScreen(
 
     // Album Cover Picker bottom sheet
     if (showCoverPickerSheet && album != null) {
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showCoverPickerSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,
@@ -2136,7 +2142,7 @@ fun GalleryScreen(
     // Multi-select Bulk Tagging bottom sheet
     if (showBulkTagSheet && selectedIds.isNotEmpty()) {
         var appliedSessionTags by remember(selectedIds) { mutableStateOf<List<String>>(emptyList()) }
-        ModalBottomSheet(
+        PiksBottomSheet(
             onDismissRequest = { showBulkTagSheet = false },
             containerColor = c.surface,
             contentColor = c.ink,

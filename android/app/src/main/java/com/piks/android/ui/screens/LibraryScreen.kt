@@ -161,6 +161,7 @@ import com.piks.android.ui.components.LocalTopBarClearance
 import com.piks.android.ui.components.PiksAdaptiveGridCells
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.components.toastsStayClear
 import com.piks.android.ui.theme.PiksThemeColors
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -923,6 +924,7 @@ private fun LibrarySubHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .toastsStayClear()
             .padding(bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

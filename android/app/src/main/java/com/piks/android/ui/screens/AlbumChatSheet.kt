@@ -133,6 +133,7 @@ import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.PiksHeaderHeight
 import com.piks.android.ui.components.piksTopBarPadding
 import com.piks.android.ui.components.rememberSystemAnimationsDisabled
+import com.piks.android.ui.components.toastsStayClear
 import com.piks.android.ui.theme.PiksThemeColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
@@ -569,6 +570,7 @@ fun AlbumChatSheet(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .toastsStayClear()
                 .then(dimOverlay)
                 .background(c.surface)
                 .piksTopBarPadding()

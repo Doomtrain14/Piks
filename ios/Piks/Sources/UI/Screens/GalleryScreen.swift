@@ -203,17 +203,17 @@ public struct GalleryScreen: View {
                     VStack(alignment: .leading, spacing: 0) {
                         // Smart Album Header (Recently Uploaded / Favorites opened from Albums tab)
                         if vm.selectedAlbum == nil, let smart = vm.activeSmartAlbum {
-                            smartAlbumHeader(smart)
+                            smartAlbumHeader(smart).toastsStayClear()
                         }
 
                         // Album Detail Header (when viewing inside an album)
                         if let album = vm.selectedAlbum {
-                            albumDetailHeader(album)
+                            albumDetailHeader(album).toastsStayClear()
                         }
 
                         // Active Filter Chips Bar
                         if vm.typeFilter != "all" || vm.encFilter != "all" || !vm.searchQuery.isEmpty || !vm.dateFrom.isEmpty || !vm.dateTo.isEmpty {
-                            activeFiltersBar
+                            activeFiltersBar.toastsStayClear()
                         }
 
                         // On This Day Memories Carousel (Photos home only)
@@ -228,11 +228,11 @@ public struct GalleryScreen: View {
 
                         // Trash Summary & Live Empty Trash Progress Header
                         if vm.section == .trash {
-                            trashSummaryHeader
+                            trashSummaryHeader.toastsStayClear()
                         }
 
                         // Single-row utility bar (count, Reset, Filter sheet trigger, 1-tap Grid Density cycle)
-                        utilityBar
+                        utilityBar.toastsStayClear()
 
                         if vm.loadingMedia && visibleItems.isEmpty {
                             skeletonGrid
@@ -341,6 +341,7 @@ public struct GalleryScreen: View {
             // 2-Row Floating Multi-Select Dock
             if !vm.selectedIds.isEmpty {
                 multiSelectDock
+                    .toastsStayClear()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -350,7 +351,7 @@ public struct GalleryScreen: View {
         } action: { width in
             gridWidth = width
         }
-        .sheet(isPresented: $showBulkTagSheet) {
+        .piksSheet(isPresented: $showBulkTagSheet) {
             TagEditorSheet(
                 title: "Tag \(vm.selectedIds.count) item\(vm.selectedIds.count == 1 ? "" : "s")",
                 initialTags: [],
@@ -361,12 +362,12 @@ public struct GalleryScreen: View {
                 Task { await vm.bulkAddTags(ids: ids, newTags: newTags) }
             }
         }
-        .sheet(isPresented: $showAlbumCoverPicker) {
+        .piksSheet(isPresented: $showAlbumCoverPicker) {
             if let album = vm.selectedAlbum {
                 albumCoverPickerSheet(album: album)
             }
         }
-        .sheet(isPresented: $showFilterSheet) {
+        .piksSheet(isPresented: $showFilterSheet) {
             GalleryFilterSheet(vm: vm)
         }
         .alert("Leave Shared Album?", isPresented: $showLeaveSharedConfirm) {

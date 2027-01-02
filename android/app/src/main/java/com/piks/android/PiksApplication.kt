@@ -24,6 +24,10 @@ class PiksApplication : Application() {
         // Warm cached server URL, re-arm auto-backup schedules, and resume any interrupted background uploads
         container.appScope.launch {
             try {
+                if (container.settingsStore.moveToCurrentCloudAddress()) {
+                    // The old address turned these uploads away, which counts as failed for good
+                    container.database.uploadQueueDao().requeueFailedAndPaused()
+                }
                 val url = container.settingsStore.getServerUrl()
                 container.updateCachedServerUrl(url)
                 if (container.cookieJar.hasSessionCookie()) {
