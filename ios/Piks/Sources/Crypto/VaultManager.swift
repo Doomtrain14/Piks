@@ -801,4 +801,22 @@ public final class VaultManager: @unchecked Sendable {
             self.autoLockDeadlineEpochMs = deadlineWallMs
         }
     }
+
+    #if DEBUG
+    @MainActor
+    public func seedDebugDemoUnlocked(autoLockMinutes mins: Int = 30) {
+        let fakeMk = Data(repeating: 0x42, count: 32)
+        let dk = PiksCryptoEngine.deriveDedupSubkey(masterKey: fakeMk)
+        lock.lock()
+        self.autoLockMinutes = mins
+        self.hasKnownVault = true
+        self.masterKey = fakeMk
+        self.dedupKey = dk
+        lock.unlock()
+        self.backgroundKeyPersisted = true
+        self.biometricVaultEnabled = true
+        self.status = .unlocked
+        self.autoLockDeadlineEpochMs = Int64((Date().timeIntervalSince1970 + Double(mins * 60)) * 1000)
+    }
+    #endif
 }

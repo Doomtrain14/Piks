@@ -1374,6 +1374,13 @@ public struct AlbumChatSheet: View {
     }
 
     private func loadComments(initial: Bool) async {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-PIKS_SCREENSHOT_DEMO") {
+            initialLoadDone = true
+            loading = false
+            return
+        }
+        #endif
         if initial { loading = true }
         defer { if initial { loading = false } }
         do {

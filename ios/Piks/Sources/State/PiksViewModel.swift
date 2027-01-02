@@ -299,6 +299,9 @@ public final class PiksViewModel {
     // Modals & Overlays (single unified sheet avoids iOS multi-.sheet presentation conflicts;
     // Vault unlock uses a direct zIndex(90) modal overlay above Gallery/Lightbox/Drawer)
     public var activeSheet: ActiveAppSheet? = nil
+    #if DEBUG
+    public var debugShowCloudPlansSheet = false
+    #endif
     public var showVaultUnlockOverlay = false
     public var vaultUnlockSubmitting = false
     public var vaultUnlockStage: String? = nil
@@ -1354,6 +1357,13 @@ public final class PiksViewModel {
     // MARK: - Boot & Lifecycle
 
     public func boot() async {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-PIKS_SCREENSHOT_DEMO") {
+            await applyDebugScreenshotDemo()
+            booting = false
+            return
+        }
+        #endif
         booting = true
         defer { booting = false }
 
@@ -1408,6 +1418,9 @@ public final class PiksViewModel {
     }
 
     public func onAppForegrounded() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-PIKS_SCREENSHOT_DEMO") { return }
+        #endif
         isAppActive = true
         endBackgroundStreamTask()
         let lockCfg = settings.appLockSettings

@@ -188,10 +188,23 @@ private struct PiksRootView: View {
         .animation(.easeInOut(duration: 0.25), value: vm.accountDeletion.state != nil)
         .animation(.easeInOut(duration: 0.18), value: vm.showVaultUnlockOverlay)
         .task {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-PIKS_SCREENSHOT_DEMO") {
+                minSplashDone = true
+                return
+            }
+            #endif
             // Give the logo a full clean moment to draw itself (matching Android)
             try? await Task.sleep(nanoseconds: 1_550_000_000)
             minSplashDone = true
         }
+        #if DEBUG
+        .piksSheet(isPresented: $vm.debugShowCloudPlansSheet) {
+            PiksCloudPlansSheet(vm: vm, isPresented: $vm.debugShowCloudPlansSheet)
+                .environment(\.piksColors, colorTokens)
+                .preferredColorScheme(preferredScheme)
+        }
+        #endif
         .piksSheet(item: $vm.activeSheet, onDismiss: { vm.flushPendingSheetAfterDismiss() }) { sheet in
             let isDarkStudioSheet: Bool = {
                 if case .photoEditor = sheet { return true }

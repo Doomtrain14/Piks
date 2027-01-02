@@ -117,6 +117,10 @@ jobs:
           for bundle, plist in (("Piks.app", info), ("PiksShareExtension.appex", share)):
               if plist.get("CFBundleShortVersionString") != sys.argv[2]:
                   sys.exit(f"{bundle} does not have expected version {sys.argv[2]}")
+          for manifest in (f"{app}/PrivacyInfo.xcprivacy", f"{app}/PlugIns/PiksShareExtension.appex/PrivacyInfo.xcprivacy"):
+              if manifest not in ipa.namelist():
+                  sys.exit(f"Missing privacy manifest: {manifest}")
+              plistlib.loads(ipa.read(manifest))
           PY
 
       - name: Upload unsigned IPA artifact

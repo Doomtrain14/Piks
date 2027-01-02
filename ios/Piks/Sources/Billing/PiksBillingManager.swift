@@ -81,6 +81,9 @@ public final class PiksBillingManager {
     }
 
     public func loadProducts() async {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-PIKS_SCREENSHOT_DEMO") { return }
+        #endif
         isLoadingProducts = true
         lastError = nil
         defer { isLoadingProducts = false }

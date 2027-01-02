@@ -1315,6 +1315,9 @@ public final class FaceClusteringEngine: @unchecked Sendable {
     }
 
     public func scanLibrary(items: [MediaItem], forceRescan: Bool = false, preserveNamed: Bool = true) {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-PIKS_SCREENSHOT_DEMO") { return }
+        #endif
         guard !items.isEmpty else { return }
         if !forceRescan && scanTask != nil { return }
         scanTask?.cancel()

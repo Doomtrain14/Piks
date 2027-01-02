@@ -1,0 +1,267 @@
+name: Capture Piks iOS Store Screenshots & Previews
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: ios
+
+jobs:
+  capture:
+    runs-on: xcode-27
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Print Xcode & available simulators
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+
+      - name: Build Debug iOS Simulator app
+        run: |
+          ARCH=$(uname -m)
+          xcodebuild \
+            -project Piks.xcodeproj \
+            -scheme Piks \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/DerivedDataSim \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS="$ARCH" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Stage curated royalty-free demo photography
+        run: |
+          python3 - <<'PY'
+          import os
+          import urllib.request
+
+          out_dir = "build/demo_media"
+          os.makedirs(out_dir, exist_ok=True)
+
+          # Stable Picsum / Unsplash CC0-style photography seeds for realistic demo gallery tiles
+          photo_urls = {
+              "photo_01.jpg": "https://picsum.photos/id/1015/1200/1500",
+              "photo_02.jpg": "https://picsum.photos/id/1018/1200/1500",
+              "photo_03.jpg": "https://picsum.photos/id/1019/1200/1500",
+              "photo_04.jpg": "https://picsum.photos/id/1036/1200/1500",
+              "photo_05.jpg": "https://picsum.photos/id/1039/1200/1500",
+              "photo_06.jpg": "https://picsum.photos/id/1043/1200/1500",
+              "photo_07.jpg": "https://picsum.photos/id/1060/1200/1500",
+              "photo_08.jpg": "https://picsum.photos/id/1035/1200/1500",
+              "photo_09.jpg": "https://picsum.photos/id/1040/1200/1500",
+              "photo_10.jpg": "https://picsum.photos/id/1016/1200/1500",
+              "photo_11.jpg": "https://picsum.photos/id/1080/1200/1500",
+              "photo_12.jpg": "https://picsum.photos/id/1067/1200/1500",
+              "photo_13.jpg": "https://picsum.photos/id/1050/1200/1500",
+              "photo_14.jpg": "https://picsum.photos/id/1051/1200/1500",
+              "photo_15.jpg": "https://picsum.photos/id/1011/1200/1500",
+              "photo_16.jpg": "https://picsum.photos/id/1020/1200/1500",
+              "photo_17.jpg": "https://picsum.photos/id/1044/1200/1500",
+              "photo_18.jpg": "https://picsum.photos/id/1049/1200/1500",
+              "person_01.jpg": "https://picsum.photos/id/64/400/400",
+              "person_02.jpg": "https://picsum.photos/id/65/400/400",
+              "person_03.jpg": "https://picsum.photos/id/91/400/400",
+              "person_04.jpg": "https://picsum.photos/id/177/400/400",
+              "person_05.jpg": "https://picsum.photos/id/338/400/400",
+          }
+
+          headers = {"User-Agent": "PiksStoreCapture/1.0"}
+          ok = 0
+          for name, url in photo_urls.items():
+              dst = os.path.join(out_dir, name)
+              try:
+                  req = urllib.request.Request(url, headers=headers)
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      data = resp.read()
+                  if len(data) > 5000:
+                      with open(dst, "wb") as f:
+                          f.write(data)
+                      ok += 1
+              except Exception as exc:
+                  print(f"Warn: failed {name} ({url}): {exc}")
+          print(f"Staged {ok}/{len(photo_urls)} demo photos.")
+          PY
+
+      - name: Capture iPhone & iPad 13" screenshots and walkthrough videos
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import shutil
+          import signal
+          import subprocess
+          import sys
+          import time
+
+          APP_PATH = "build/DerivedDataSim/Build/Products/Debug-iphonesimulator/Piks.app"
+          BUNDLE_ID = "com.piks.ios"
+          DEMO_MEDIA = os.path.abspath("build/demo_media")
+          OUT_ROOT = os.path.abspath("build/store-captures")
+          os.makedirs(OUT_ROOT, exist_ok=True)
+
+          def run(cmd, check=True):
+              print("+", " ".join(cmd), flush=True)
+              return subprocess.run(cmd, check=check, capture_output=True, text=True)
+
+          raw = json.loads(run(["xcrun", "simctl", "list", "devices", "available", "-j"]).stdout)
+          ios_devices = []
+          for runtime, devs in raw.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable"):
+                      ios_devices.append((runtime, d))
+
+          def pick_device(patterns):
+              for pat in patterns:
+                  matches = [
+                      (rt, d) for rt, d in ios_devices
+                      if re.search(pat, d["name"])
+                  ]
+                  if matches:
+                      matches.sort(key=lambda x: x[0], reverse=True)
+                      return matches[0][1]
+              return None
+
+          # Prefer Dynamic Island medium display (6.3" 1206x2622 or 6.1" 1179x2556)
+          iphone = pick_device([
+              r"^iPhone 18 Pro$",
+              r"^iPhone 17 Pro$",
+              r"^iPhone 16 Pro$",
+              r"^iPhone 17$",
+              r"^iPhone 16$",
+              r"^iPhone 15 Pro$",
+              r"^iPhone 15$",
+              r"^iPhone 14 Pro$",
+              r"^iPhone .*Pro$",
+              r"^iPhone ",
+          ])
+          # Prefer 13-inch iPad Pro (2064x2752) or 13-inch iPad Air / 12.9-inch iPad Pro (2048x2732)
+          ipad = pick_device([
+              r"^iPad Pro 13-inch",
+              r"^iPad Air 13-inch",
+              r"^iPad Pro \(12\.9-inch",
+              r"^iPad Pro",
+              r"^iPad ",
+          ])
+
+          if not iphone or not ipad:
+              sys.exit(f"Could not find required simulators. iphone={iphone}, ipad={ipad}")
+
+          print(f"Selected iPhone: {iphone['name']} ({iphone['udid']})", flush=True)
+          print(f"Selected iPad:   {ipad['name']} ({ipad['udid']})", flush=True)
+
+          scenes = [
+              ("timeline", "dark", 4.0),
+              ("vault", "dark", 3.0),
+              ("applock", "dark", 3.0),
+              ("lightbox", "dark", 3.5),
+              ("albums", "dark", 3.5),
+              ("album_chat", "dark", 3.5),
+              ("library", "dark", 6.5),
+              ("search", "dark", 3.5),
+              ("editor", "dark", 4.0),
+              ("timeline_light", "light", 3.5),
+              ("plans", "dark", 4.0),
+          ]
+
+          def capture_device(label, udid):
+              dev_dir = os.path.join(OUT_ROOT, label)
+              os.makedirs(dev_dir, exist_ok=True)
+
+              run(["xcrun", "simctl", "boot", udid], check=False)
+              run(["xcrun", "simctl", "bootstatus", udid, "-b"])
+              run([
+                  "xcrun", "simctl", "status_bar", udid, "override",
+                  "--time", "9:41",
+                  "--dataNetwork", "wifi",
+                  "--wifiMode", "active",
+                  "--wifiBars", "3",
+                  "--cellularMode", "active",
+                  "--cellularBars", "4",
+                  "--batteryState", "charged",
+                  "--batteryLevel", "100",
+              ], check=False)
+
+              run(["xcrun", "simctl", "uninstall", udid, BUNDLE_ID], check=False)
+              run(["xcrun", "simctl", "install", udid, APP_PATH])
+
+              # Stage demo media into the installed app's Documents/demo_media folder
+              data_dir = run(["xcrun", "simctl", "get_app_container", udid, BUNDLE_ID, "data"]).stdout.strip()
+              dst_media = os.path.join(data_dir, "Documents", "demo_media")
+              if os.path.exists(dst_media):
+                  shutil.rmtree(dst_media)
+              shutil.copytree(DEMO_MEDIA, dst_media)
+
+              for scene, theme, settle in scenes:
+                  run(["xcrun", "simctl", "ui", udid, "appearance", theme], check=False)
+                  run(["xcrun", "simctl", "terminate", udid, BUNDLE_ID], check=False)
+                  time.sleep(0.6)
+                  run([
+                      "xcrun", "simctl", "launch", udid, BUNDLE_ID,
+                      "-PIKS_SCREENSHOT_DEMO",
+                      "-PIKS_DEMO_SCENE", scene,
+                      "-PIKS_DEMO_THEME", theme,
+                  ])
+                  time.sleep(settle)
+                  out_png = os.path.join(dev_dir, f"{scene}.png")
+                  run(["xcrun", "simctl", "io", udid, "screenshot", "--type=png", out_png])
+                  dims = run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", out_png]).stdout
+                  print(f"Captured {label}/{scene}.png:\n{dims.strip()}", flush=True)
+
+              # Record native walkthrough video for App Preview editing
+              run(["xcrun", "simctl", "ui", udid, "appearance", "dark"], check=False)
+              run(["xcrun", "simctl", "terminate", udid, BUNDLE_ID], check=False)
+              time.sleep(0.8)
+              out_vid = os.path.join(dev_dir, "walkthrough.mp4")
+              rec = subprocess.Popen([
+                  "xcrun", "simctl", "io", udid, "recordVideo",
+                  "--codec=h264", "--force", out_vid
+              ])
+              time.sleep(0.5)
+              run([
+                  "xcrun", "simctl", "launch", udid, BUNDLE_ID,
+                  "-PIKS_SCREENSHOT_DEMO",
+                  "-PIKS_DEMO_SCENE", "walkthrough",
+                  "-PIKS_DEMO_THEME", "dark",
+              ])
+              time.sleep(23.5)
+              rec.send_signal(signal.SIGINT)
+              try:
+                  rec.wait(timeout=15)
+              except subprocess.TimeoutExpired:
+                  rec.kill()
+              if os.path.exists(out_vid):
+                  print(f"Recorded {label}/walkthrough.mp4 ({os.path.getsize(out_vid)} bytes)", flush=True)
+
+              run(["xcrun", "simctl", "terminate", udid, BUNDLE_ID], check=False)
+              run(["xcrun", "simctl", "shutdown", udid], check=False)
+
+          capture_device("iphone", iphone["udid"])
+          capture_device("ipad", ipad["udid"])
+          PY
+
+      - name: Upload raw simulator captures
+        uses: actions/upload-artifact@v4
+        with:
+          name: piks-ios-raw-captures
+          path: ios/build/store-captures
+          retention-days: 14
