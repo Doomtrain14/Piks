@@ -461,12 +461,18 @@ class PiksApiClient(
         permanent: Boolean = false,
         password: String? = null,
         vaultUnlocked: Boolean = false,
+        albumId: String? = null,
     ): DeleteMediaResponse {
-        val path = "/api/media/${encodeSegment(id)}" + if (permanent) "?permanent=true" else ""
-        val body = if (password != null || vaultUnlocked) {
+        val params = buildList {
+            if (permanent) add("permanent=true")
+            if (!albumId.isNullOrBlank()) add("albumId=${encodeSegment(albumId)}")
+        }.joinToString("&")
+        val path = "/api/media/${encodeSegment(id)}" + if (params.isNotEmpty()) "?$params" else ""
+        val body = if (password != null || vaultUnlocked || !albumId.isNullOrBlank()) {
             buildJsonObject {
                 password?.let { put("password", it) }
                 if (vaultUnlocked) put("vaultUnlocked", true)
+                albumId?.takeIf { it.isNotBlank() }?.let { put("albumId", it) }
             }
         } else {
             null
@@ -479,12 +485,14 @@ class PiksApiClient(
         action: String,
         password: String? = null,
         vaultUnlocked: Boolean = false,
+        albumId: String? = null,
     ): BulkActionResponse {
         val body = buildJsonObject {
             put("ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
             put("action", action)
             password?.let { put("password", it) }
             if (vaultUnlocked) put("vaultUnlocked", true)
+            albumId?.takeIf { it.isNotBlank() }?.let { put("albumId", it) }
         }
         return requestJson("POST", "/api/media/bulk", body, BulkActionResponse.serializer())
     }

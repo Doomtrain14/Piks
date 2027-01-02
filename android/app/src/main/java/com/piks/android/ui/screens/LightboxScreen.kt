@@ -167,6 +167,7 @@ import com.piks.android.media.PiksImageRequest
 import com.piks.android.media.PiksMediaCache
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.piksTopBarPadding
+import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksDeleteForeverDialog
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksTagEditorSection
@@ -190,6 +191,7 @@ fun LightboxScreen(
     albums: List<AlbumSummary> = emptyList(),
     isTrashView: Boolean,
     allowDelete: Boolean = true,
+    canDeleteItem: ((MediaItem) -> Boolean)? = null,
     allowDownload: Boolean = true,
     currentUserId: String? = null,
     shareKeyVersion: Long = 0L,
@@ -230,6 +232,7 @@ fun LightboxScreen(
     var showInfoSheet by remember { mutableStateOf(false) }
     var showTagSheet by remember { mutableStateOf(false) }
     var showPermanentDeleteConfirm by remember { mutableStateOf(false) }
+    var showContributorRemoveConfirm by remember { mutableStateOf(false) }
     var decryptedMeta by remember(currentItem?.id, vaultUnlocked) { mutableStateOf<EncryptedMediaMetadata?>(null) }
     var localUploadMeta by remember(currentItem?.id) { mutableStateOf<MediaUploadMetaEntity?>(null) }
     var shareProgress by remember { mutableStateOf<DownloadProgressState?>(null) }
@@ -687,12 +690,19 @@ fun LightboxScreen(
                                 onClick = { shareCurrentItem(currentItem) },
                             )
                         }
-                        if (allowDelete && isOwnItem) {
+                        val canDeleteCurrent = canDeleteItem?.invoke(currentItem) ?: (allowDelete && isOwnItem)
+                        if (canDeleteCurrent) {
                             LightboxActionButton(
                                 icon = Icons.Outlined.DeleteOutline,
-                                label = "Delete",
+                                label = if (isOwnItem) "Delete" else "Remove",
                                 tint = Color(0xFFFB7185),
-                                onClick = { onDelete(currentItem, false) },
+                                onClick = {
+                                    if (isOwnItem) {
+                                        onDelete(currentItem, false)
+                                    } else {
+                                        showContributorRemoveConfirm = true
+                                    }
+                                },
                             )
                         }
                     }
@@ -968,6 +978,20 @@ fun LightboxScreen(
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showContributorRemoveConfirm) {
+        PiksConfirmDialog(
+            title = "Remove photo from album?",
+            description = "This permanently removes this photo from the album for all members.",
+            confirmLabel = "Remove from album",
+            danger = true,
+            onConfirm = {
+                showContributorRemoveConfirm = false
+                onDelete(currentItem, false)
+            },
+            onDismiss = { showContributorRemoveConfirm = false },
+        )
     }
 
     if (showPermanentDeleteConfirm) {

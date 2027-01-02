@@ -848,10 +848,19 @@ object AlbumAddFeedbackFormatter {
 data class OkResponse(val ok: Boolean = true)
 
 @Serializable
-data class DeleteMediaResponse(val ok: Boolean, val permanent: Boolean)
+data class DeleteMediaResponse(
+    val ok: Boolean,
+    val permanent: Boolean,
+    val removedFromAlbum: Boolean = false,
+)
 
 @Serializable
-data class BulkActionResponse(val ok: Boolean, val affected: Int)
+data class BulkActionResponse(
+    val ok: Boolean,
+    val affected: Int,
+    val trashedIds: List<String> = emptyList(),
+    val removedFromAlbumIds: List<String> = emptyList(),
+)
 
 @Serializable
 data class EmptyTrashResponse(val ok: Boolean, val deleted: Int)
@@ -1022,4 +1031,6 @@ data class RealtimeServerEvent(
     val invitationId: String? = null,
     val reason: String? = null,
     val albumName: String? = null,
+    // album_media_changed
+    val removedMediaIds: List<String>? = null,
 )

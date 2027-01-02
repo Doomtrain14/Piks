@@ -25,6 +25,7 @@ import com.piks.android.data.api.AlbumPublicLink
 import com.piks.android.data.api.AlbumShareDetails
 import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.api.ApiException
+import com.piks.android.data.api.BulkActionResponse
 import com.piks.android.data.api.EmptyTrashJobStatus
 import com.piks.android.data.api.EncryptedMediaMetadata
 import com.piks.android.data.api.MediaItem
@@ -3212,9 +3213,15 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         _state.update { it.copy(passwordPrompt = prompt, passwordPromptError = null) }
     }
 
+    private fun currentAlbumContextId(): String? =
+        if (_state.value.section == NavSection.ALBUMS) _state.value.selectedAlbumId else null
+
     fun deleteItem(item: MediaItem, permanent: Boolean) {
         val unlocked = container.vaultManager.isUnlocked()
-        if (item.isEncrypted && !unlocked) {
+        val userId = _state.value.user?.id
+        val albumId = currentAlbumContextId()
+        val isOwnItem = userId == null || item.userId == userId
+        if (isOwnItem && item.isEncrypted && !unlocked) {
             authorizeEncryptedDeletion(
                 PasswordPromptRequest(
                     title = if (permanent) "Permanently delete encrypted item?" else "Move encrypted item to Trash?",
@@ -3225,8 +3232,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     },
                     confirmLabel = if (permanent) "Delete forever" else "Move to Trash",
                     onVerify = { secret ->
-                        container.api.deleteMedia(item.id, permanent, secret)
-                        onItemRemoved(item.id, permanent)
+                        val res = container.api.deleteMedia(item.id, permanent, secret, albumId = albumId)
+                        onItemRemoved(item.id, permanent, removedFromAlbum = res.removedFromAlbum)
                     },
                 ),
             )
@@ -3235,8 +3242,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
         viewModelScope.launch {
             try {
-                container.api.deleteMedia(item.id, permanent, vaultUnlocked = unlocked)
-                onItemRemoved(item.id, permanent)
+                val res = container.api.deleteMedia(item.id, permanent, vaultUnlocked = unlocked, albumId = albumId)
+                onItemRemoved(item.id, permanent, removedFromAlbum = res.removedFromAlbum)
             } catch (e: Exception) {
                 showToast(e.message ?: "Delete failed")
             }
@@ -3461,12 +3468,14 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    private fun onItemRemoved(id: String, permanent: Boolean) {
+    private fun onItemRemoved(id: String, permanent: Boolean, removedFromAlbum: Boolean = false) {
         val prevItems = _state.value.items
         val prevTotal = _state.value.totalCount
-        if (permanent) onMediaPurged(listOf(id)) else onMediaTrashed(listOf(id))
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(listOf(id)) }
+        if (!removedFromAlbum) {
+            if (permanent) onMediaPurged(listOf(id)) else onMediaTrashed(listOf(id))
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(listOf(id)) }
+            }
         }
         animateAndApplyRemoval(setOf(id)) {
             _state.update { cur ->
@@ -3484,10 +3493,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 )
             }
         }
-        if (permanent) {
-            showToast("Permanently deleted")
-        } else {
-            showUndoToast(
+        when {
+            removedFromAlbum -> showToast("Removed from album")
+            permanent -> showToast("Permanently deleted")
+            else -> showUndoToast(
                 message = "Moved to Trash",
                 durationMs = 5000L,
                 onUndo = { undoTrash(listOf(id), prevItems, prevTotal) },
@@ -3523,7 +3532,11 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         val ids = _state.value.selectedIds.toList()
         if (ids.isEmpty()) return
         val idSet = ids.toSet()
-        val encCount = _state.value.items.count { it.id in idSet && it.isEncrypted }
+        val userId = _state.value.user?.id
+        val albumId = currentAlbumContextId()
+        val ownEncCount = _state.value.items.count {
+            it.id in idSet && it.isEncrypted && (userId == null || it.userId == userId)
+        }
         val isDelete = action == "trash" || action == "delete_permanent"
         val unlocked = container.vaultManager.isUnlocked()
 
@@ -3554,6 +3567,55 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             else -> "Updated ${ids.size} items"
         }
 
+        suspend fun finishConfirmedDelete(
+            res: BulkActionResponse,
+            prevItems: List<MediaItem>,
+            prevTotal: Int,
+        ) {
+            val removedFromAlbumIds = res.removedFromAlbumIds
+            val removedSet = removedFromAlbumIds.toSet()
+            val ownDeletedIds = ids.filterNot { it in removedSet }
+            val trashedIds = res.trashedIds.ifEmpty {
+                if (action == "trash") ownDeletedIds else emptyList()
+            }
+
+            if (action == "trash") {
+                if (trashedIds.isNotEmpty()) onMediaTrashed(trashedIds)
+            } else if (action == "delete_permanent") {
+                if (ownDeletedIds.isNotEmpty()) onMediaPurged(ownDeletedIds)
+            }
+            if (ownDeletedIds.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(ownDeletedIds) }
+                }
+            }
+            _state.update { it.copy(selectedIds = emptySet()) }
+            animateAndApplyRemoval(idSet) {
+                _state.update(::applyOptimistic)
+            }
+            when {
+                action == "delete_permanent" -> showToast("Deleted ${ids.size} items forever")
+                removedFromAlbumIds.isNotEmpty() && trashedIds.isEmpty() -> {
+                    val count = removedFromAlbumIds.size
+                    showToast("Removed $count ${if (count == 1) "photo" else "photos"} from album")
+                }
+                else -> {
+                    val msg = if (removedFromAlbumIds.isNotEmpty()) {
+                        "Moved ${trashedIds.size} to Trash · Removed ${removedFromAlbumIds.size} from album"
+                    } else {
+                        "Moved ${trashedIds.size} to Trash"
+                    }
+                    showUndoToast(
+                        message = msg,
+                        durationMs = 5000L,
+                        onUndo = { undoTrash(trashedIds, prevItems, prevTotal) },
+                    )
+                }
+            }
+            loadAlbums()
+            refreshUserProfile()
+        }
+
         fun authorizeWithPassword() {
             val prevItems = _state.value.items
             val prevTotal = _state.value.totalCount
@@ -3562,48 +3624,46 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     title = (if (ids.size == 1) "1 item" else "${ids.size} items").let {
                         if (action == "delete_permanent") "Permanently delete $it?" else "Move $it to Trash?"
                     },
-                    description = if (encCount > 0) {
-                        "$encCount encrypted item(s) included. Enter your account password to authorize."
+                    description = if (ownEncCount > 0) {
+                        "$ownEncCount encrypted item(s) included. Enter your account password to authorize."
                     } else {
                         "Encrypted items are included. Enter your account password to authorize."
                     },
                     confirmLabel = if (action == "delete_permanent") "Delete forever" else "Move to Trash",
                     onVerify = { secret ->
-                        container.api.bulkMediaAction(ids, action, secret)
-                        if (action == "trash") onMediaTrashed(ids) else onMediaPurged(ids)
-                        withContext(Dispatchers.IO) {
-                            runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(ids) }
-                        }
-                        animateAndApplyRemoval(idSet) {
-                            _state.update(::applyOptimistic)
-                        }
-                        if (action == "trash") {
-                            showUndoToast(
-                                message = toastLabel(),
-                                durationMs = 5000L,
-                                onUndo = { undoTrash(ids, prevItems, prevTotal) },
-                            )
-                        } else {
-                            showToast(toastLabel())
-                        }
-                        viewModelScope.launch {
-                            loadAlbums()
-                            refreshUserProfile()
-                        }
+                        val res = container.api.bulkMediaAction(ids, action, secret, albumId = albumId)
+                        finishConfirmedDelete(res, prevItems, prevTotal)
                     },
                 ),
             )
         }
 
-        if (isDelete && encCount > 0 && !unlocked) {
+        if (isDelete && ownEncCount > 0 && !unlocked) {
             authorizeWithPassword()
             return
         }
 
-        // Optimistic UI response with bubble-shrink disappear animation for removals
         val prevItems = _state.value.items
         val prevTotal = _state.value.totalCount
-        val removesFromGrid = action == "trash" || action == "restore" || action == "delete_permanent" ||
+
+        // Delete operations wait for server confirmation before mutating the grid or showing success
+        if (isDelete) {
+            viewModelScope.launch {
+                try {
+                    val res = container.api.bulkMediaAction(ids, action, vaultUnlocked = unlocked, albumId = albumId)
+                    finishConfirmedDelete(res, prevItems, prevTotal)
+                } catch (e: Exception) {
+                    if (e is ApiException && e.code == "PASSWORD_REQUIRED") {
+                        authorizeWithPassword()
+                    } else {
+                        showToast(e.message ?: "Delete failed")
+                    }
+                }
+            }
+            return
+        }
+
+        val removesFromGrid = action == "restore" ||
             (action == "unfavorite" && _state.value.section == NavSection.FAVORITES)
         if (removesFromGrid) {
             _state.update { it.copy(selectedIds = emptySet()) }
@@ -3613,46 +3673,20 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         } else {
             _state.update(::applyOptimistic)
         }
-        when (action) {
-            "trash" -> onMediaTrashed(ids)
-            "restore" -> onMediaRestored(ids)
-        }
-        if (action == "trash") {
-            showUndoToast(
-                message = toastLabel(),
-                durationMs = 5000L,
-                onUndo = { undoTrash(ids, prevItems, prevTotal) },
-            )
-        } else {
-            showToast(toastLabel())
-        }
+        if (action == "restore") onMediaRestored(ids)
+        showToast(toastLabel())
 
         viewModelScope.launch {
             try {
-                container.api.bulkMediaAction(ids, action, vaultUnlocked = unlocked)
-                if (action == "delete_permanent") onMediaPurged(ids)
-                if (isDelete) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(ids) }
-                    }
-                }
-                if (action == "trash" || action == "restore" || action == "delete_permanent") {
+                container.api.bulkMediaAction(ids, action, vaultUnlocked = unlocked, albumId = albumId)
+                if (action == "restore") {
                     loadAlbums()
                     refreshUserProfile()
                 }
             } catch (e: Exception) {
                 _state.update { it.copy(items = prevItems, totalCount = prevTotal) }
-                when (action) {
-                    "trash" -> onMediaRestored(ids)
-                    "restore" -> onMediaTrashed(ids)
-                }
-                if (isDelete && e is ApiException && e.code == "PASSWORD_REQUIRED") {
-                    // Encrypted items that aren't in the loaded list, such as search results
-                    _state.update { it.copy(activeToast = null) }
-                    authorizeWithPassword()
-                } else {
-                    showToast(e.message ?: "Action failed")
-                }
+                if (action == "restore") onMediaTrashed(ids)
+                showToast(e.message ?: "Action failed")
             }
         }
     }
@@ -4049,6 +4083,28 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         }
                         "album_keys_ready" -> {
                             loadAlbums()
+                        }
+                        "album_media_changed" -> {
+                            loadAlbums()
+                            val removed = evt.removedMediaIds.orEmpty().toSet()
+                            if (removed.isNotEmpty() && evt.albumId == _state.value.selectedAlbumId && _state.value.section == NavSection.ALBUMS) {
+                                _state.update { cur ->
+                                    val nextItems = cur.items.filterNot { it.id in removed }
+                                    val nextCustom = cur.customLightboxItems?.filterNot { it.id in removed }
+                                    val activeList = nextCustom ?: nextItems
+                                    val nextLb = cur.lightboxIndex?.let { idx ->
+                                        if (activeList.isEmpty()) null else idx.coerceAtMost(activeList.lastIndex)
+                                    }
+                                    val delta = (cur.items.size - nextItems.size).coerceAtLeast(0)
+                                    cur.copy(
+                                        items = nextItems,
+                                        customLightboxItems = nextCustom?.takeIf { it.isNotEmpty() },
+                                        lightboxIndex = nextLb,
+                                        selectedIds = cur.selectedIds - removed,
+                                        totalCount = (cur.totalCount - delta).coerceAtLeast(0),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -4862,30 +4918,30 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     fun removeFromCurrentAlbum(mediaIds: List<String>) {
         val albumId = _state.value.selectedAlbumId ?: return
-        if (_state.value.sharedAlbums.any { it.id == albumId }) {
-            showToast("Removing items is not allowed on a shared album")
+        val album = _state.value.albums.firstOrNull { it.id == albumId }
+            ?: _state.value.sharedAlbums.firstOrNull { it.id == albumId }
+        if (album == null || (album.isSharedWithMe && !album.canUpload)) {
+            showToast("You do not have permission to remove items from this album")
             return
         }
         val idSet = mediaIds.toSet()
-        val prevItems = _state.value.items
-        val prevTotal = _state.value.totalCount
-
-        _state.update { cur ->
-            val next = cur.items.filterNot { it.id in idSet }
-            cur.copy(
-                items = next,
-                totalCount = (cur.totalCount - (cur.items.size - next.size).coerceAtLeast(0)).coerceAtLeast(0),
-                selectedIds = emptySet(),
-            )
-        }
-        showToast("Removed from album")
 
         viewModelScope.launch {
             try {
                 container.api.removeAlbumItems(albumId, mediaIds)
+                animateAndApplyRemoval(idSet) {
+                    _state.update { cur ->
+                        val next = cur.items.filterNot { it.id in idSet }
+                        cur.copy(
+                            items = next,
+                            totalCount = (cur.totalCount - (cur.items.size - next.size).coerceAtLeast(0)).coerceAtLeast(0),
+                            selectedIds = emptySet(),
+                        )
+                    }
+                }
+                showToast("Removed from album")
                 loadAlbums()
             } catch (e: Exception) {
-                _state.update { it.copy(items = prevItems, totalCount = prevTotal) }
                 showToast(e.message ?: "Failed to remove from album")
             }
         }

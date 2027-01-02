@@ -170,6 +170,8 @@ public struct GalleryScreen: View {
     @State private var showFilterSheet = false
     @State private var showLeaveSharedConfirm = false
     @State private var showDeleteAlbumConfirm = false
+    @State private var showRemoveFromAlbumConfirm = false
+    @State private var showBulkContributorDeleteConfirm = false
 
     @State private var timelineCache = GalleryTimelineCache()
     @State private var scrubberModel = GalleryScrubberModel()
@@ -410,6 +412,25 @@ public struct GalleryScreen: View {
             }
         } message: {
             Text("Photos and videos inside this album will remain safely in your library.")
+        }
+        .alert("Remove from \"\(vm.selectedAlbum?.name ?? "Album")\"?", isPresented: $showRemoveFromAlbumConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) {
+                let ids = Array(vm.selectedIds)
+                Task { await vm.removeItemsFromCurrentAlbum(mediaIds: ids) }
+            }
+        } message: {
+            let count = vm.selectedIds.count
+            Text("Remove \(count) \(count == 1 ? "item" : "items") from this album? They will remain in the uploader's library.")
+        }
+        .alert(contributorDeleteTitle, isPresented: $showBulkContributorDeleteConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button(contributorDeleteConfirmLabel, role: .destructive) {
+                let ids = Array(vm.selectedIds)
+                Task { await vm.moveToTrash(ids: ids) }
+            }
+        } message: {
+            Text(contributorDeleteMessage)
         }
         .onChange(of: vm.section) { _, _ in
             revealEpoch += 1
@@ -1228,11 +1249,45 @@ public struct GalleryScreen: View {
 
     // MARK: - 2-Row Floating Multi-Select Dock
 
+    private var contributorDeleteTitle: String {
+        let selected = visibleItems.filter { vm.selectedIds.contains($0.id) }
+        let uid = vm.user?.id ?? ""
+        let contributorCount = selected.filter { $0.userId != uid }.count
+        let ownCount = selected.count - contributorCount
+        if ownCount == 0 {
+            return "Remove \(contributorCount) \(contributorCount == 1 ? "photo" : "photos") from \"\(vm.selectedAlbum?.name ?? "Album")\"?"
+        }
+        return "Delete \(selected.count) selected items?"
+    }
+
+    private var contributorDeleteConfirmLabel: String {
+        let selected = visibleItems.filter { vm.selectedIds.contains($0.id) }
+        let uid = vm.user?.id ?? ""
+        let ownCount = selected.filter { $0.userId == uid }.count
+        return ownCount == 0 ? "Remove from album" : "Delete"
+    }
+
+    private var contributorDeleteMessage: String {
+        let selected = visibleItems.filter { vm.selectedIds.contains($0.id) }
+        let uid = vm.user?.id ?? ""
+        let contributorCount = selected.filter { $0.userId != uid }.count
+        let ownCount = selected.count - contributorCount
+        let albumName = vm.selectedAlbum?.name ?? "this album"
+        if ownCount == 0 {
+            return "This permanently removes \(contributorCount == 1 ? "this photo" : "these \(contributorCount) photos") from \"\(albumName)\" for all members."
+        }
+        return "Your \(ownCount) \(ownCount == 1 ? "photo" : "photos") will move to Trash. \(contributorCount) contributor \(contributorCount == 1 ? "photo" : "photos") will be permanently removed from \"\(albumName)\"."
+    }
+
     private var multiSelectDock: some View {
         let count = vm.selectedIds.count
         let selectedItems = visibleItems.filter { vm.selectedIds.contains($0.id) }
         let isSharedWithMe = vm.selectedAlbum?.isSharedWithMe == true
         let allowDownload = vm.selectedAlbum?.allowDownload ?? true
+        let currentUid = vm.user?.id ?? ""
+        let allSelectedOwned = currentUid.isEmpty || (!selectedItems.isEmpty && selectedItems.allSatisfy { $0.userId == currentUid })
+        let canDeleteSelected = vm.canDeleteSelection(selectedItems)
+        let hasContributorPhotos = vm.selectedAlbum != nil && !currentUid.isEmpty && selectedItems.contains { $0.userId != currentUid }
         let allSelectedFav = !selectedItems.isEmpty && selectedItems.allSatisfy(\.isFavorite)
         return VStack(spacing: 10) {
             // Row 1: Count + Clear + Prominent Danger Delete (or Restore / Delete Forever in Trash)
@@ -1284,10 +1339,14 @@ public struct GalleryScreen: View {
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                } else if !isSharedWithMe {
+                } else if canDeleteSelected {
                     Button {
                         PiksHaptics.tap()
-                        Task { await vm.moveToTrash(ids: Array(vm.selectedIds)) }
+                        if hasContributorPhotos {
+                            showBulkContributorDeleteConfirm = true
+                        } else {
+                            Task { await vm.moveToTrash(ids: Array(vm.selectedIds)) }
+                        }
                     } label: {
                         Label("Delete", systemImage: "trash.fill")
                             .font(.piks(13, weight: .bold))
@@ -1304,7 +1363,7 @@ public struct GalleryScreen: View {
             // Row 2: Evenly spaced labeled action buttons (non-trash)
             if vm.section != .trash {
                 HStack(spacing: 0) {
-                    if !isSharedWithMe {
+                    if allSelectedOwned && !isSharedWithMe {
                         dockAction(
                             icon: allSelectedFav ? "heart.fill" : "heart",
                             label: allSelectedFav ? "Unfav" : "Favorite",
@@ -1319,9 +1378,9 @@ public struct GalleryScreen: View {
                             vm.albumPickerTargetIds = Array(vm.selectedIds)
                         }
                     }
-                    if vm.selectedAlbumId != nil && !isSharedWithMe {
+                    if vm.selectedAlbumId != nil && canDeleteSelected {
                         dockAction(icon: "minus.circle", label: "Remove") {
-                            Task { await vm.removeItemsFromCurrentAlbum(mediaIds: Array(vm.selectedIds)) }
+                            showRemoveFromAlbumConfirm = true
                         }
                     }
                     if allowDownload {

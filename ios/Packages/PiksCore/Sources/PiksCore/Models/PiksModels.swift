@@ -2079,8 +2079,36 @@ public struct OkResponse: Codable, Sendable {
         ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
     }
 }
-public struct DeleteMediaResponse: Codable, Sendable { public let ok: Bool; public let permanent: Bool }
-public struct BulkActionResponse: Codable, Sendable { public let ok: Bool; public let affected: Int }
+public struct DeleteMediaResponse: Codable, Sendable {
+    public let ok: Bool
+    public let permanent: Bool
+    public let removedFromAlbum: Bool
+
+    enum CodingKeys: String, CodingKey { case ok, permanent, removedFromAlbum }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        permanent = try c.decodeIfPresent(Bool.self, forKey: .permanent) ?? false
+        removedFromAlbum = try c.decodeIfPresent(Bool.self, forKey: .removedFromAlbum) ?? false
+    }
+}
+public struct BulkActionResponse: Codable, Sendable {
+    public let ok: Bool
+    public let affected: Int
+    public let trashedIds: [String]
+    public let removedFromAlbumIds: [String]
+
+    enum CodingKeys: String, CodingKey { case ok, affected, trashedIds, removedFromAlbumIds }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        affected = try c.decodeIfPresent(Int.self, forKey: .affected) ?? 0
+        trashedIds = try c.decodeIfPresent([String].self, forKey: .trashedIds) ?? []
+        removedFromAlbumIds = try c.decodeIfPresent([String].self, forKey: .removedFromAlbumIds) ?? []
+    }
+}
 public struct EmptyTrashResponse: Codable, Sendable { public let ok: Bool; public let deleted: Int }
 
 public struct EmptyTrashJobStatus: Codable, Equatable, Sendable {
@@ -2415,10 +2443,12 @@ public struct RealtimeServerEvent: Decodable, Sendable {
     public let invitationId: String?
     public let reason: String?
     public let albumName: String?
+    // album_media_changed
+    public let removedMediaIds: [String]?
 
     enum CodingKeys: String, CodingKey {
         case type, albumId, comment, commentId, notification, userId, displayName, typing, receipt
-        case invitation, invitationId, reason, albumName
+        case invitation, invitationId, reason, albumName, removedMediaIds
     }
 
     public init(from decoder: Decoder) throws {
@@ -2436,5 +2466,6 @@ public struct RealtimeServerEvent: Decodable, Sendable {
         invitationId = try c.decodeIfPresent(String.self, forKey: .invitationId)
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         albumName = try c.decodeIfPresent(String.self, forKey: .albumName)
+        removedMediaIds = try c.decodeIfPresent([String].self, forKey: .removedMediaIds)
     }
 }

@@ -85,4 +85,24 @@ class PiksAlbumSharingTest {
         val self = ApiException(400, "self", code = "CANNOT_INVITE_SELF")
         assertEquals(PiksAlbumSharing.OWN_NAME, PiksAlbumSharing.inviteProblem(self, "me"))
     }
+
+    @Test
+    fun enforcesAlbumPhotoDeletePermissionsForOwnersContributorsAndViewers() {
+        // Owner can delete own and contributor photos
+        assertTrue(PiksAlbumSharing.canDeleteMediaOwnerInAlbum("alice", "alice", albumIsSharedWithMe = false, albumCanUpload = true))
+        assertTrue(PiksAlbumSharing.canDeleteMediaOwnerInAlbum("bob", "alice", albumIsSharedWithMe = false, albumCanUpload = true))
+
+        // Contributor (canUpload = true) can delete only their own photos
+        assertTrue(PiksAlbumSharing.canDeleteMediaOwnerInAlbum("bob", "bob", albumIsSharedWithMe = true, albumCanUpload = true))
+        assertFalse(PiksAlbumSharing.canDeleteMediaOwnerInAlbum("alice", "bob", albumIsSharedWithMe = true, albumCanUpload = true))
+        assertFalse(PiksAlbumSharing.canDeleteMediaOwnerInAlbum("carol", "bob", albumIsSharedWithMe = true, albumCanUpload = true))
+
+        // View-only member (canUpload = false) cannot delete anything, even previously uploaded photos
+        assertFalse(PiksAlbumSharing.canDeleteMediaOwnerInAlbum("bob", "bob", albumIsSharedWithMe = true, albumCanUpload = false))
+        assertFalse(PiksAlbumSharing.canDeleteMediaOwnerInAlbum("alice", "bob", albumIsSharedWithMe = true, albumCanUpload = false))
+
+        // Outside an album: only own items
+        assertTrue(PiksAlbumSharing.canDeleteMediaOwnerInAlbum("alice", "alice", albumIsSharedWithMe = null, albumCanUpload = null))
+        assertFalse(PiksAlbumSharing.canDeleteMediaOwnerInAlbum("bob", "alice", albumIsSharedWithMe = null, albumCanUpload = null))
+    }
 }

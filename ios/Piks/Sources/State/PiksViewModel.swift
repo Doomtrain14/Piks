@@ -612,6 +612,13 @@ public final class PiksViewModel {
         case "album_keys_ready":
             sseConnected = true
             Task { await loadAlbums() }
+        case "album_media_changed":
+            sseConnected = true
+            if let removed = event.removedMediaIds, !removed.isEmpty,
+               event.albumId == selectedAlbumId, section == .albums {
+                removeItemsFromLocalState(ids: removed)
+            }
+            Task { await loadAlbums() }
         default:
             break
         }
@@ -2995,21 +3002,39 @@ public final class PiksViewModel {
         return false
     }
 
+    private var currentAlbumContextId: String? {
+        section == .albums ? selectedAlbumId : nil
+    }
+
+    public func canDeleteItem(_ item: MediaItem) -> Bool {
+        guard let uid = user?.id, !uid.isEmpty else { return false }
+        let activeAlbum = section == .albums ? selectedAlbum : nil
+        return PiksAlbumSharing.canDeleteMediaInAlbum(item: item, currentUserId: uid, album: activeAlbum)
+    }
+
+    public func canDeleteSelection(_ selectedItems: [MediaItem]) -> Bool {
+        guard let uid = user?.id, !uid.isEmpty else { return false }
+        let activeAlbum = section == .albums ? selectedAlbum : nil
+        return PiksAlbumSharing.canDeleteSelectionInAlbum(selectedItems: selectedItems, currentUserId: uid, album: activeAlbum)
+    }
+
     public func moveToTrash(ids: [String]) async {
         guard !ids.isEmpty else { return }
         let idSet = Set(ids)
+        let currentUid = user?.id
+        let albumId = currentAlbumContextId
         let knownItems = items + (customLightboxItems ?? []) + placesItems + memories.flatMap(\.items)
-        var encryptedIds = Set<String>()
-        for item in knownItems where idSet.contains(item.id) && item.isEncrypted {
-            encryptedIds.insert(item.id)
+        var ownEncryptedIds = Set<String>()
+        for item in knownItems where idSet.contains(item.id) && item.isEncrypted && (currentUid == nil || item.userId == currentUid) {
+            ownEncryptedIds.insert(item.id)
         }
         let unlocked = vault.isUnlocked()
 
-        switch encryptedDeletionCheck(hasEncryptedItems: !encryptedIds.isEmpty) {
+        switch encryptedDeletionCheck(hasEncryptedItems: !ownEncryptedIds.isEmpty) {
         case .allowed:
             break
         case .askPassword:
-            askPasswordForTrash(ids: ids, encryptedCount: encryptedIds.count)
+            askPasswordForTrash(ids: ids, encryptedCount: ownEncryptedIds.count, albumId: albumId)
             return
         case .unlockVault:
             askToUnlockVaultForDeletion()
@@ -3017,33 +3042,51 @@ public final class PiksViewModel {
         }
 
         do {
+            let trashedIds: [String]
+            let removedFromAlbumIds: [String]
             if ids.count == 1 {
-                _ = try await container.api.deleteMedia(
+                let res = try await container.api.deleteMedia(
                     id: ids[0],
                     permanent: false,
-                    vaultUnlocked: unlocked
+                    vaultUnlocked: unlocked,
+                    albumId: albumId
                 )
+                if res.removedFromAlbum {
+                    trashedIds = []
+                    removedFromAlbumIds = [ids[0]]
+                } else {
+                    trashedIds = [ids[0]]
+                    removedFromAlbumIds = []
+                }
             } else {
-                _ = try await container.api.bulkMediaAction(
+                let res = try await container.api.bulkMediaAction(
                     ids: ids,
                     action: "trash",
-                    vaultUnlocked: unlocked
+                    vaultUnlocked: unlocked,
+                    albumId: albumId
                 )
+                removedFromAlbumIds = res.removedFromAlbumIds
+                if !res.trashedIds.isEmpty {
+                    trashedIds = res.trashedIds
+                } else {
+                    let removedSet = Set(removedFromAlbumIds)
+                    trashedIds = ids.filter { !removedSet.contains($0) }
+                }
             }
-            await applyMovedToTrash(ids: ids)
+            await applyMovedToTrash(ids: ids, trashedIds: trashedIds, removedFromAlbumIds: removedFromAlbumIds)
         } catch let err as ApiException where err.code == "PASSWORD_REQUIRED" {
             // Encrypted items that aren't in the loaded list
             if encryptedDeletionCheck(hasEncryptedItems: true) == .unlockVault {
                 askToUnlockVaultForDeletion()
             } else {
-                askPasswordForTrash(ids: ids, encryptedCount: 0)
+                askPasswordForTrash(ids: ids, encryptedCount: 0, albumId: albumId)
             }
         } catch {
             showToast("Delete failed: \(error.localizedDescription)")
         }
     }
 
-    private func askPasswordForTrash(ids: [String], encryptedCount: Int) {
+    private func askPasswordForTrash(ids: [String], encryptedCount: Int, albumId: String? = nil) {
         passwordPromptError = nil
         let description: String
         if ids.count == 1 {
@@ -3059,29 +3102,68 @@ public final class PiksViewModel {
             confirmLabel: "Move to Trash"
         ) { [weak self] secret in
             guard let self else { return }
+            let trashedIds: [String]
+            let removedFromAlbumIds: [String]
             if ids.count == 1 {
-                _ = try await self.container.api.deleteMedia(id: ids[0], permanent: false, password: secret)
+                let res = try await self.container.api.deleteMedia(
+                    id: ids[0],
+                    permanent: false,
+                    password: secret,
+                    albumId: albumId
+                )
+                if res.removedFromAlbum {
+                    trashedIds = []
+                    removedFromAlbumIds = [ids[0]]
+                } else {
+                    trashedIds = [ids[0]]
+                    removedFromAlbumIds = []
+                }
             } else {
-                _ = try await self.container.api.bulkMediaAction(ids: ids, action: "trash", password: secret)
+                let res = try await self.container.api.bulkMediaAction(
+                    ids: ids,
+                    action: "trash",
+                    password: secret,
+                    albumId: albumId
+                )
+                removedFromAlbumIds = res.removedFromAlbumIds
+                if !res.trashedIds.isEmpty {
+                    trashedIds = res.trashedIds
+                } else {
+                    let removedSet = Set(removedFromAlbumIds)
+                    trashedIds = ids.filter { !removedSet.contains($0) }
+                }
             }
-            await self.applyMovedToTrash(ids: ids)
+            await self.applyMovedToTrash(ids: ids, trashedIds: trashedIds, removedFromAlbumIds: removedFromAlbumIds)
         }
     }
 
-    private func applyMovedToTrash(ids: [String]) async {
-        mediaWasTrashed(ids)
-        container.database.deleteBackedUp(serverMediaIds: ids)
-        refreshLocalDbSnapshots()
+    private func applyMovedToTrash(ids: [String], trashedIds: [String], removedFromAlbumIds: [String]) async {
+        if !trashedIds.isEmpty {
+            mediaWasTrashed(trashedIds)
+            container.database.deleteBackedUp(serverMediaIds: trashedIds)
+            refreshLocalDbSnapshots()
+        }
         await animateRemovalFromLocalState(ids: ids)
         await refreshUserProfile()
         await loadAlbums()
-        showToast(
-            "Moved \(ids.count) item\(ids.count == 1 ? "" : "s") to Trash",
-            undoLabel: "Undo",
-            durationMs: 5000
-        ) { [weak self] in
-            Task { @MainActor [weak self] in
-                await self?.restoreFromTrash(ids: ids)
+        if !removedFromAlbumIds.isEmpty && trashedIds.isEmpty {
+            let count = removedFromAlbumIds.count
+            showToast("Removed \(count) photo\(count == 1 ? "" : "s") from album")
+        } else {
+            let message: String
+            if !removedFromAlbumIds.isEmpty {
+                message = "Moved \(trashedIds.count) to Trash · Removed \(removedFromAlbumIds.count) from album"
+            } else {
+                message = "Moved \(trashedIds.count) item\(trashedIds.count == 1 ? "" : "s") to Trash"
+            }
+            showToast(
+                message,
+                undoLabel: "Undo",
+                durationMs: 5000
+            ) { [weak self] in
+                Task { @MainActor [weak self] in
+                    await self?.restoreFromTrash(ids: trashedIds)
+                }
             }
         }
     }
@@ -3726,11 +3808,13 @@ public final class PiksViewModel {
 
     public func removeItemsFromCurrentAlbum(mediaIds: [String]) async {
         guard let aid = selectedAlbumId, !mediaIds.isEmpty else { return }
+        if let album = selectedAlbum, album.isSharedWithMe && !album.canUpload {
+            showToast("You do not have permission to remove items from this album")
+            return
+        }
         do {
             _ = try await container.api.removeAlbumItems(albumId: aid, mediaIds: mediaIds)
-            let idSet = Set(mediaIds)
-            items.removeAll { idSet.contains($0.id) }
-            selectedIds.subtract(idSet)
+            await animateRemovalFromLocalState(ids: mediaIds)
             await loadAlbums()
             showToast("Removed from album")
         } catch {

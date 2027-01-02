@@ -5,6 +5,7 @@ import com.piks.android.data.api.AlbumPublicLink
 import com.piks.android.data.api.AlbumShareDetails
 import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.api.ApiException
+import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.ShareableUser
 import java.io.IOException
 import java.time.Instant
@@ -179,6 +180,44 @@ object PiksAlbumSharing {
 
     fun publicLinkUrl(baseUrl: String, token: String, keyB64Url: String?): String =
         "${baseUrl.trimEnd('/')}/s/$token" + if (keyB64Url == null) "" else "#k=$keyB64Url"
+
+    // --- Photo deletion permissions inside albums ---
+
+    /**
+     * Whether [currentUserId] may delete/remove [item] in [album]:
+     * - Outside an album: only their own items.
+     * - Album owner: any item in their album (own or contributor's).
+     * - Contributor (`canUpload`): only items they uploaded.
+     * - View-only member (`!canUpload`): none.
+     */
+    fun canDeleteMediaInAlbum(
+        item: MediaItem,
+        currentUserId: String,
+        album: AlbumSummary?,
+    ): Boolean = canDeleteMediaOwnerInAlbum(
+        itemUserId = item.userId,
+        currentUserId = currentUserId,
+        albumIsSharedWithMe = album?.isSharedWithMe,
+        albumCanUpload = album?.canUpload,
+    )
+
+    fun canDeleteMediaOwnerInAlbum(
+        itemUserId: String,
+        currentUserId: String,
+        albumIsSharedWithMe: Boolean?,
+        albumCanUpload: Boolean?,
+    ): Boolean {
+        if (albumIsSharedWithMe == null) return itemUserId == currentUserId
+        if (!albumIsSharedWithMe) return true
+        if (albumCanUpload != true) return false
+        return itemUserId == currentUserId
+    }
+
+    fun canDeleteSelectionInAlbum(
+        selectedItems: List<MediaItem>,
+        currentUserId: String,
+        album: AlbumSummary?,
+    ): Boolean = selectedItems.isNotEmpty() && selectedItems.all { canDeleteMediaInAlbum(it, currentUserId, album) }
 }
 
 /**

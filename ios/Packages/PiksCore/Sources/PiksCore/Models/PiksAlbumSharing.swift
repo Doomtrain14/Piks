@@ -216,4 +216,48 @@ public enum PiksAlbumSharing {
         }
         return "\(base)/s/\(token)"
     }
+
+    // MARK: - Photo deletion permissions inside albums
+
+    /// Whether `currentUserId` may delete/remove `item` in `album`:
+    /// - Outside an album: only their own items.
+    /// - Album owner: any item in their album (own or contributor's).
+    /// - Contributor (`canUpload`): only items they uploaded.
+    /// - View-only member (`!canUpload`): none.
+    public static func canDeleteMediaInAlbum(
+        item: MediaItem,
+        currentUserId: String,
+        album: AlbumSummary?
+    ) -> Bool {
+        canDeleteMediaOwnerInAlbum(
+            itemUserId: item.userId,
+            currentUserId: currentUserId,
+            albumIsSharedWithMe: album?.isSharedWithMe,
+            albumCanUpload: album?.canUpload
+        )
+    }
+
+    public static func canDeleteMediaOwnerInAlbum(
+        itemUserId: String,
+        currentUserId: String,
+        albumIsSharedWithMe: Bool?,
+        albumCanUpload: Bool?
+    ) -> Bool {
+        guard let isSharedWithMe = albumIsSharedWithMe else {
+            return itemUserId == currentUserId
+        }
+        if !isSharedWithMe { return true }
+        guard albumCanUpload == true else { return false }
+        return itemUserId == currentUserId
+    }
+
+    public static func canDeleteSelectionInAlbum(
+        selectedItems: [MediaItem],
+        currentUserId: String,
+        album: AlbumSummary?
+    ) -> Bool {
+        !selectedItems.isEmpty && selectedItems.allSatisfy {
+            canDeleteMediaInAlbum(item: $0, currentUserId: currentUserId, album: album)
+        }
+    }
 }

@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import com.piks.android.data.PiksAlbumSharing
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.piks.android.crypto.VaultStatus
@@ -924,6 +925,7 @@ private fun PiksRootApp(
                             roundedGridCorners = roundedGridCorners,
                             gridAspect = gridAspect,
                             gridSpacing = gridSpacing,
+                            currentUserId = user.id,
                             vaultStatus = vaultStatus,
                             shareKeyVersion = shareKeyVersion,
                             selectedIds = state.selectedIds,
@@ -1386,6 +1388,7 @@ private fun PiksRootApp(
                         albums = state.albums,
                         isTrashView = state.section == NavSection.TRASH && state.customLightboxItems == null,
                         allowDelete = !isViewingSharedAlbum,
+                        canDeleteItem = { item -> PiksAlbumSharing.canDeleteMediaInAlbum(item, user.id, activeAlbum) },
                         allowDownload = activeSharedAlbum?.allowDownload ?: true,
                         currentUserId = user.id,
                         shareKeyVersion = shareKeyVersion,

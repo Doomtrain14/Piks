@@ -23,6 +23,7 @@ public struct LightboxScreen: View {
     @State private var isCurrentPageZoomed = false
     @State private var showInfoSheet = false
     @State private var showTagSheet = false
+    @State private var showContributorRemoveConfirm = false
 
     public init(vm: PiksViewModel, items: [MediaItem], initialIndex: Int) {
         self.vm = vm
@@ -177,6 +178,19 @@ public struct LightboxScreen: View {
                     Task { await vm.saveTags(for: item, newTags: nextTags) }
                 }
             }
+        }
+        .alert("Remove photo from album?", isPresented: $showContributorRemoveConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove from album", role: .destructive) {
+                if let item = currentItem {
+                    Task {
+                        await vm.moveToTrash(ids: [item.id])
+                        if mediaItems.count <= 1 { closeLightbox() }
+                    }
+                }
+            }
+        } message: {
+            Text("This permanently removes this photo from the album for all members.")
         }
     }
 
@@ -426,11 +440,15 @@ public struct LightboxScreen: View {
                             Task { await vm.shareItems([item]) }
                         }
                     }
-                    if own {
-                        lightboxAction(icon: "trash", label: "Delete", tint: c.danger) {
-                            Task {
-                                await vm.moveToTrash(ids: [item.id])
-                                if mediaItems.count <= 1 { closeLightbox() }
+                    if vm.canDeleteItem(item) {
+                        lightboxAction(icon: "trash", label: own ? "Delete" : "Remove", tint: c.danger) {
+                            if own {
+                                Task {
+                                    await vm.moveToTrash(ids: [item.id])
+                                    if mediaItems.count <= 1 { closeLightbox() }
+                                }
+                            } else {
+                                showContributorRemoveConfirm = true
                             }
                         }
                     }

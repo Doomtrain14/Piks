@@ -169,6 +169,7 @@ import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 import java.util.Locale
 import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.PiksAlbumSharing
 import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.PiksPermanentDeletion
 import com.piks.android.data.api.EmptyTrashJobStatus
@@ -246,6 +247,7 @@ fun GalleryScreen(
     roundedGridCorners: Boolean = true,
     gridAspect: GridAspect = GridAspect.SQUARE,
     gridSpacing: GridSpacing = GridSpacing.NORMAL,
+    currentUserId: String = "",
     vaultStatus: VaultStatus,
     shareKeyVersion: Long = 0L,
     selectedIds: Set<String>,
@@ -308,6 +310,7 @@ fun GalleryScreen(
     var draftTo by remember(dateTo) { mutableStateOf(dateTo) }
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var showBulkPermanentConfirm by remember { mutableStateOf(false) }
+    var showBulkContributorDeleteConfirm by remember { mutableStateOf(false) }
     var showLeaveSharedConfirm by remember(album?.id) { mutableStateOf(false) }
     var showDeleteAlbumConfirm by remember(album?.id) { mutableStateOf(false) }
     var showRemoveFromAlbumConfirm by remember(album?.id) { mutableStateOf(false) }
@@ -1813,6 +1816,16 @@ fun GalleryScreen(
                     val selectedMedia = remember(items, selectedIds) {
                         items.filter { it.id in selectedIds }
                     }
+                    val allSelectedOwned = currentUserId.isBlank() ||
+                        (selectedMedia.isNotEmpty() && selectedMedia.all { it.userId == currentUserId })
+                    val canDeleteSelected = if (currentUserId.isBlank()) {
+                        album?.isSharedWithMe != true
+                    } else {
+                        PiksAlbumSharing.canDeleteSelectionInAlbum(selectedMedia, currentUserId, album)
+                    }
+                    val selectionHasContributorPhotos = album != null &&
+                        currentUserId.isNotBlank() &&
+                        selectedMedia.any { it.userId != currentUserId }
                     val allSelectedFav = selectedMedia.isNotEmpty() && selectedMedia.all { it.isFavorite }
                     Column(modifier = Modifier.fillMaxWidth()) {
                         // Top row: selection count + large, unmistakable Delete pill button
@@ -1841,7 +1854,7 @@ fun GalleryScreen(
                                 )
                             }
 
-                            if (album?.isSharedWithMe != true) {
+                            if (canDeleteSelected) {
                                 Row(
                                     modifier = Modifier
                                         .height(38.dp)
@@ -1850,7 +1863,11 @@ fun GalleryScreen(
                                         .border(1.dp, c.danger.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
                                         .clickable {
                                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                            onBulkAction("trash")
+                                            if (selectionHasContributorPhotos) {
+                                                showBulkContributorDeleteConfirm = true
+                                            } else {
+                                                onBulkAction("trash")
+                                            }
                                         }
                                         .padding(horizontal = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1881,7 +1898,7 @@ fun GalleryScreen(
                                 .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (album?.isSharedWithMe != true) {
+                            if (allSelectedOwned && album?.isSharedWithMe != true) {
                                 BulkDockActionItem(
                                     icon = if (allSelectedFav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                                     label = if (allSelectedFav) "Unfav" else "Favorite",
@@ -1935,7 +1952,7 @@ fun GalleryScreen(
                                     },
                                 )
                             }
-                            if (album != null && !album.isSharedWithMe) {
+                            if (album != null && canDeleteSelected) {
                                 BulkDockActionItem(
                                     icon = Icons.Outlined.Close,
                                     label = "Remove",
@@ -2363,11 +2380,36 @@ fun GalleryScreen(
         )
     }
 
-    if (showRemoveFromAlbumConfirm && album != null && !album.isSharedWithMe && selectedIds.isNotEmpty()) {
+    if (showBulkContributorDeleteConfirm && album != null && selectedIds.isNotEmpty()) {
+        val selectedMedia = items.filter { it.id in selectedIds }
+        val contributorCount = selectedMedia.count { it.userId != currentUserId }
+        val ownCount = selectedMedia.size - contributorCount
+        PiksConfirmDialog(
+            title = if (ownCount == 0) {
+                "Remove $contributorCount ${if (contributorCount == 1) "photo" else "photos"} from \"${album.name}\"?"
+            } else {
+                "Delete ${selectedMedia.size} selected items?"
+            },
+            description = if (ownCount == 0) {
+                "This permanently removes ${if (contributorCount == 1) "this photo" else "these $contributorCount photos"} from \"${album.name}\" for all members."
+            } else {
+                "Your $ownCount ${if (ownCount == 1) "photo" else "photos"} will move to Trash. $contributorCount contributor ${if (contributorCount == 1) "photo" else "photos"} will be permanently removed from \"${album.name}\"."
+            },
+            confirmLabel = if (ownCount == 0) "Remove from album" else "Delete",
+            danger = true,
+            onConfirm = {
+                showBulkContributorDeleteConfirm = false
+                onBulkAction("trash")
+            },
+            onDismiss = { showBulkContributorDeleteConfirm = false },
+        )
+    }
+
+    if (showRemoveFromAlbumConfirm && album != null && selectedIds.isNotEmpty()) {
         val count = selectedIds.size
         PiksConfirmDialog(
             title = "Remove $count ${if (count == 1) "item" else "items"} from \"${album.name}\"?",
-            description = "They will be removed from this album, while remaining safely in your library.",
+            description = "They will be removed from this album, while remaining safely in the uploader's library.",
             confirmLabel = "Remove",
             danger = true,
             onConfirm = {

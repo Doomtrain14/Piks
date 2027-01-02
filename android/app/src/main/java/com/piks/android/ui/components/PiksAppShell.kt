@@ -2377,23 +2377,47 @@ private fun PiksDrawerContent(
                 )
                 DrawerNavItem(
                     label = "Albums",
-                    active = section == NavSection.ALBUMS || section == NavSection.FAVORITES,
+                    active = section == NavSection.ALBUMS,
                     badge = albumCount.takeIf { it > 0 }?.toString(),
-                    iconContent = { PiksIconAlbums(active = section == NavSection.ALBUMS || section == NavSection.FAVORITES) },
+                    iconContent = { PiksIconAlbums(active = section == NavSection.ALBUMS) },
                     onClick = { onSelect(NavSection.ALBUMS) },
                 )
+                val libraryActive = isLibraryTabActive(section)
                 DrawerNavItem(
-                    label = "Places",
-                    active = section == NavSection.PLACES,
-                    iconContent = { PiksIconPlaces(active = section == NavSection.PLACES) },
-                    onClick = { onSelect(NavSection.PLACES) },
-                )
-                DrawerNavItem(
-                    label = "Trash",
-                    active = section == NavSection.TRASH,
+                    label = "Library",
+                    active = libraryActive,
                     badge = trashCount.takeIf { it > 0 }?.toString(),
-                    iconContent = { PiksIconTrash(active = section == NavSection.TRASH) },
-                    onClick = { onSelect(NavSection.TRASH) },
+                    iconContent = {
+                        Icon(
+                            imageVector = Icons.Outlined.FolderCopy,
+                            contentDescription = "Library",
+                            tint = if (libraryActive) c.accent else c.subtle,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    },
+                    onClick = { onSelect(NavSection.LIBRARY) },
+                )
+                val searchActive = section == NavSection.SEARCH
+                DrawerNavItem(
+                    label = "Search",
+                    active = searchActive,
+                    iconContent = {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = "AI Search",
+                                tint = if (searchActive) c.accent else c.subtle,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                tint = c.accent,
+                                modifier = Modifier.size(9.dp),
+                            )
+                        }
+                    },
+                    onClick = { onSelect(NavSection.SEARCH) },
                 )
             }
 

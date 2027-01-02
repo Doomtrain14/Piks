@@ -103,4 +103,23 @@ final class PiksAlbumSharingTests: XCTestCase {
         XCTAssertEqual(PiksAlbumSharing.joined("Maria", albumName: "Siargao"), "Maria joined \"Siargao\"")
         XCTAssertEqual(PiksAlbumSharing.joined("", albumName: "Siargao"), "Someone joined \"Siargao\"")
     }
+
+    func testAlbumPhotoDeletePermissionsForOwnersContributorsAndViewers() {
+        // Owner can delete own and contributor photos
+        XCTAssertTrue(PiksAlbumSharing.canDeleteMediaOwnerInAlbum(itemUserId: "alice", currentUserId: "alice", albumIsSharedWithMe: false, albumCanUpload: true))
+        XCTAssertTrue(PiksAlbumSharing.canDeleteMediaOwnerInAlbum(itemUserId: "bob", currentUserId: "alice", albumIsSharedWithMe: false, albumCanUpload: true))
+
+        // Contributor (canUpload = true) can delete only their own photos
+        XCTAssertTrue(PiksAlbumSharing.canDeleteMediaOwnerInAlbum(itemUserId: "bob", currentUserId: "bob", albumIsSharedWithMe: true, albumCanUpload: true))
+        XCTAssertFalse(PiksAlbumSharing.canDeleteMediaOwnerInAlbum(itemUserId: "alice", currentUserId: "bob", albumIsSharedWithMe: true, albumCanUpload: true))
+        XCTAssertFalse(PiksAlbumSharing.canDeleteMediaOwnerInAlbum(itemUserId: "carol", currentUserId: "bob", albumIsSharedWithMe: true, albumCanUpload: true))
+
+        // View-only member (canUpload = false) cannot delete anything
+        XCTAssertFalse(PiksAlbumSharing.canDeleteMediaOwnerInAlbum(itemUserId: "bob", currentUserId: "bob", albumIsSharedWithMe: true, albumCanUpload: false))
+        XCTAssertFalse(PiksAlbumSharing.canDeleteMediaOwnerInAlbum(itemUserId: "alice", currentUserId: "bob", albumIsSharedWithMe: true, albumCanUpload: false))
+
+        // Outside an album: only own photos
+        XCTAssertTrue(PiksAlbumSharing.canDeleteMediaOwnerInAlbum(itemUserId: "alice", currentUserId: "alice", albumIsSharedWithMe: nil, albumCanUpload: nil))
+        XCTAssertFalse(PiksAlbumSharing.canDeleteMediaOwnerInAlbum(itemUserId: "bob", currentUserId: "alice", albumIsSharedWithMe: nil, albumCanUpload: nil))
+    }
 }

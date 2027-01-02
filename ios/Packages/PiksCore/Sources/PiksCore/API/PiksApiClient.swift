@@ -575,13 +575,18 @@ public final class PiksApiClient: @unchecked Sendable {
         id: String,
         permanent: Bool = false,
         password: String? = nil,
-        vaultUnlocked: Bool = false
+        vaultUnlocked: Bool = false,
+        albumId: String? = nil
     ) async throws -> DeleteMediaResponse {
-        let path = "/api/media/\(encodeSegment(id))" + (permanent ? "?permanent=true" : "")
-        if password != nil || vaultUnlocked {
+        var params: [String] = []
+        if permanent { params.append("permanent=true") }
+        if let aid = albumId, !aid.isEmpty { params.append("albumId=\(encodeSegment(aid))") }
+        let path = "/api/media/\(encodeSegment(id))" + (params.isEmpty ? "" : "?\(params.joined(separator: "&"))")
+        if password != nil || vaultUnlocked || (albumId != nil && !albumId!.isEmpty) {
             var body: [String: Any] = [:]
             if let p = password { body["password"] = p }
             if vaultUnlocked { body["vaultUnlocked"] = true }
+            if let aid = albumId, !aid.isEmpty { body["albumId"] = aid }
             return try await requestJSONDict(method: "DELETE", path: path, body: body)
         }
         return try await requestJSON(method: "DELETE", path: path)
@@ -591,11 +596,13 @@ public final class PiksApiClient: @unchecked Sendable {
         ids: [String],
         action: String,
         password: String? = nil,
-        vaultUnlocked: Bool = false
+        vaultUnlocked: Bool = false,
+        albumId: String? = nil
     ) async throws -> BulkActionResponse {
         var body: [String: Any] = ["ids": ids, "action": action]
         if let p = password { body["password"] = p }
         if vaultUnlocked { body["vaultUnlocked"] = true }
+        if let aid = albumId, !aid.isEmpty { body["albumId"] = aid }
         return try await requestJSONDict(method: "POST", path: "/api/media/bulk", body: body)
     }
 
