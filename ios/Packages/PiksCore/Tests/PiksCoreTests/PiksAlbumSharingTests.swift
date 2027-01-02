@@ -80,4 +80,27 @@ final class PiksAlbumSharingTests: XCTestCase {
             )
         )
     }
+
+    func testInvitationNotificationWording() {
+        let withDisplay = AlbumInvitation(
+            id: "inv-1",
+            albumName: "Siargao",
+            inviter: AlbumInviter(userId: "u1", username: "maria.s", displayName: "Maria Santos")
+        )
+        XCTAssertEqual(
+            PiksAlbumSharing.invitationTitle(withDisplay),
+            "Maria Santos invited you to \"Siargao\""
+        )
+        let usernameOnly = AlbumInvitation(
+            id: "inv-2",
+            albumName: "Japan",
+            inviter: AlbumInviter(userId: "u2", username: "kenji", displayName: "  ")
+        )
+        XCTAssertEqual(
+            PiksAlbumSharing.invitationTitle(usernameOnly),
+            "@kenji invited you to \"Japan\""
+        )
+        XCTAssertEqual(PiksAlbumSharing.joined("Maria", albumName: "Siargao"), "Maria joined \"Siargao\"")
+        XCTAssertEqual(PiksAlbumSharing.joined("", albumName: "Siargao"), "Someone joined \"Siargao\"")
+    }
 }

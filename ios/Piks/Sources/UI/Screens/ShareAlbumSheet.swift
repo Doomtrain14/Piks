@@ -37,7 +37,6 @@ public struct ShareAlbumSheet: View {
     @State private var linkAllowDownload = true
     @State private var linkIncludeEncrypted = true
     @State private var latestCreatedUrl: String? = nil
-    @State private var showRotateKeyConfirm = false
     @State private var linkPendingRevoke: AlbumPublicLink? = nil
     @State private var recipientPendingRemove: AlbumShareRecipient? = nil
     @State private var invitationPendingCancel: PendingAlbumInvitation? = nil
@@ -370,14 +369,6 @@ public struct ShareAlbumSheet: View {
                     : "\"\(target.label.trimmingCharacters(in: .whitespacesAndNewlines))\""
                 Text("Anyone with \(labelText) will immediately lose access to this album. This cannot be undone.")
             }
-            .alert("Rotate Album Share Key?", isPresented: $showRotateKeyConfirm) {
-                Button("Cancel", role: .cancel) {}
-                Button("Rotate Key", role: .destructive) {
-                    Task { await syncOrRotateKeys(rotate: true) }
-                }
-            } message: {
-                Text("Rotating generates a new zero-knowledge Album Share Key and re-wraps keys for current Piks recipients. Any existing public #k= share links for encrypted items will stop working and must be re-shared.")
-            }
         }
     }
 
@@ -391,33 +382,21 @@ public struct ShareAlbumSheet: View {
                     .font(.piks(13.5, weight: .semibold))
                     .foregroundStyle(c.ink)
                 if !vm.vault.isUnlocked() {
-                    Text("Unlock Vault to sync or rotate keys")
+                    Text("Unlock Vault to sync keys")
                         .font(.piks(11.5))
                         .foregroundStyle(c.warning)
                 }
             }
         }
-        HStack(spacing: 12) {
-            Button {
-                PiksHaptics.tap()
-                Task { await syncOrRotateKeys(rotate: false) }
-            } label: {
-                Label("Sync Keys", systemImage: "arrow.triangle.2.circlepath")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .disabled(!vm.vault.isUnlocked() || busy)
-
-            Button {
-                PiksHaptics.tap()
-                showRotateKeyConfirm = true
-            } label: {
-                Label("Rotate Key", systemImage: "key.radiowaves.forward")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .disabled(!vm.vault.isUnlocked() || busy)
+        Button {
+            PiksHaptics.tap()
+            Task { await syncOrRotateKeys(rotate: false) }
+        } label: {
+            Label("Sync Keys", systemImage: "arrow.triangle.2.circlepath")
+                .frame(maxWidth: .infinity)
         }
+        .buttonStyle(.bordered)
+        .disabled(!vm.vault.isUnlocked() || busy)
     }
 
     private func pendingInvitationRow(_ inv: PendingAlbumInvitation, hasEncryptedItems: Bool) -> some View {

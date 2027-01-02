@@ -1,7 +1,8 @@
 import Foundation
 import UserNotifications
+import PiksCore
 
-/// Native iOS local notification helper for upload, download, and shared album chat banners
+/// Native iOS local notification helper for upload, download, album invitation, and shared album chat banners
 /// (works in both background and foreground via UNUserNotificationCenterDelegate).
 public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     public static let shared = PiksNotificationManager()
@@ -12,6 +13,8 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
     private let lock = NSLock()
     private var requestedAuth = false
     public var onOpenAlbumChat: (@MainActor @Sendable (String) -> Void)?
+    public var onOpenAlbumInvitations: (@MainActor @Sendable () -> Void)?
+    public var onOpenAlbum: (@MainActor @Sendable (String) -> Void)?
 
     private override init() {
         super.init()
@@ -195,6 +198,97 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         }
     }
 
+    private static func invitationSeenKey(_ id: String) -> String { "invitation:\(id)" }
+    private static func invitationRequestId(_ id: String) -> String { "piks.album.invitation.\(id)" }
+
+    /// Posts a native notification for a pending album invitation, reusing the same delivery,
+    /// sound, active interruption, and deduplication behavior as shared album chat notifications.
+    public func notifyAlbumInvitation(
+        _ invitation: AlbumInvitation,
+        alreadyOnScreen: Bool,
+        onDispatched: (@Sendable (Bool) -> Void)? = nil
+    ) {
+        let seenKey = Self.invitationSeenKey(invitation.id)
+        if alreadyOnScreen {
+            markSeenIfNew(seenKey)
+            onDispatched?(false)
+            return
+        }
+        guard !hasSeen(seenKey) else {
+            onDispatched?(false)
+            return
+        }
+
+        let content = UNMutableNotificationContent()
+        content.title = PiksAlbumSharing.invitationTitle(invitation)
+        content.body = "Open Piks to accept or decline."
+        content.sound = .default
+        content.threadIdentifier = "piks.album.invitations"
+        content.userInfo = [
+            "openInvitations": true,
+            "invitationId": invitation.id,
+        ]
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = .active
+        }
+
+        let req = UNNotificationRequest(
+            identifier: Self.invitationRequestId(invitation.id),
+            content: content,
+            trigger: nil
+        )
+        scheduleAfterAuth(req) { [weak self] delivered in
+            if delivered {
+                self?.markSeenIfNew(seenKey)
+            }
+            onDispatched?(delivered)
+        }
+    }
+
+    public func cancelAlbumInvitation(id: String) {
+        let reqId = Self.invitationRequestId(id)
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: [reqId])
+        center.removePendingNotificationRequests(withIdentifiers: [reqId])
+    }
+
+    public func keepOnlyInvitations(ids: Set<String>) {
+        let wanted = Set(ids.map(Self.invitationRequestId))
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { delivered in
+            let stale = delivered
+                .map(\.request.identifier)
+                .filter { $0.hasPrefix("piks.album.invitation.") && !wanted.contains($0) }
+            if !stale.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: stale)
+            }
+        }
+    }
+
+    /// Tells the album owner when someone accepts their invitation while Piks is in the background.
+    public func notifyAlbumInvitationAccepted(
+        invitationId: String?,
+        albumId: String,
+        albumName: String,
+        displayName: String
+    ) {
+        let content = UNMutableNotificationContent()
+        content.title = PiksAlbumSharing.joined(displayName, albumName: albumName)
+        content.body = "They accepted your invitation."
+        content.sound = .default
+        content.threadIdentifier = "piks.album.invitations"
+        content.userInfo = ["openAlbumId": albumId]
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = .active
+        }
+        let req = UNNotificationRequest(
+            identifier: "piks.album.joined.\(invitationId ?? UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        scheduleAfterAuth(req)
+    }
+
     /// Current system permission for alerts (used by Settings → Message Notifications).
     public func authorizationStatus() async -> UNAuthorizationStatus {
         await withCheckedContinuation { cont in
@@ -232,13 +326,24 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         completionHandler([.banner, .sound, .list])
     }
 
-    // Open the shared album chat when the user taps an album chat notification
+    // Open the relevant album chat, invitation list, or album when the user taps a notification
     public func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if let albumId = response.notification.request.content.userInfo["albumId"] as? String, !albumId.isEmpty {
+        let info = response.notification.request.content.userInfo
+        if info["openInvitations"] as? Bool == true {
+            let handler = onOpenAlbumInvitations
+            Task { @MainActor in
+                handler?()
+            }
+        } else if let openAlbumId = info["openAlbumId"] as? String, !openAlbumId.isEmpty {
+            let handler = onOpenAlbum
+            Task { @MainActor in
+                handler?(openAlbumId)
+            }
+        } else if let albumId = info["albumId"] as? String, !albumId.isEmpty {
             let handler = onOpenAlbumChat
             Task { @MainActor in
                 handler?(albumId)

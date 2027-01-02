@@ -365,6 +365,14 @@ public struct AlbumChatSheet: View {
     @State private var sending = false
     @State private var serverUnsupported = false
     @State private var errorMessage: String? = nil
+    @State private var e2eeActive = false
+
+    private var albumExpectsE2ee: Bool {
+        (vm.user?.requireEncryption ?? false) ||
+            album.askVersion > 0 ||
+            !(album.ownerWrappedAskB64 ?? "").isEmpty ||
+            album.recipientWrappedAsk != nil
+    }
 
     @State private var draftText = ""
     @State private var replyingTo: AlbumComment? = nil
@@ -429,6 +437,10 @@ public struct AlbumChatSheet: View {
             } else if comments.isEmpty {
                 Spacer()
                 VStack(spacing: 10) {
+                    if e2eeActive || albumExpectsE2ee {
+                        encryptionNotice
+                            .padding(.bottom, 10)
+                    }
                     Image(systemName: "bubble.left.and.bubble.right")
                         .font(.piks(36))
                         .foregroundStyle(c.subtle)
@@ -506,6 +518,10 @@ public struct AlbumChatSheet: View {
         }
         .onChange(of: draftText) { _, text in
             handleDraftChanged(text)
+        }
+        .task(id: "\(album.id)-\(vm.vault.status)-\(vm.vault.shareKeyVersion)-\(album.askVersion)") {
+            let ask = await vm.vault.resolveAlbumShareKey(album: album)
+            e2eeActive = (ask != nil)
         }
         .task(id: typingPeers.isEmpty) {
             // Drop typing indicators that stopped refreshing (sender left, lost connection…)
@@ -631,6 +647,30 @@ public struct AlbumChatSheet: View {
         }
     }
 
+    private var encryptionNotice: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "lock.fill")
+                .font(.piks(11, weight: .semibold))
+                .foregroundStyle(e2eeActive ? c.muted : c.warning)
+            Text(
+                e2eeActive
+                    ? "Messages are end-to-end encrypted."
+                    : "Unlock Vault to read and send encrypted messages."
+            )
+            .font(.piks(11.5, weight: .medium))
+            .foregroundStyle(e2eeActive ? c.muted : c.ink)
+            .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(e2eeActive ? c.surfaceSubtle : c.warningSoft)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(e2eeActive ? c.border : c.warning.opacity(0.3), lineWidth: 1)
+        )
+    }
+
     private func messageList(dimmed: Bool) -> some View {
         let breaks = dayBreaks
         let lastMine = lastMineId
@@ -641,6 +681,15 @@ public struct AlbumChatSheet: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
+                    if e2eeActive || albumExpectsE2ee {
+                        HStack {
+                            Spacer(minLength: 0)
+                            encryptionNotice
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 4)
+                        .opacity(dimmed ? Self.dimmedRowOpacity : 1)
+                    }
                     ForEach(comments) { comment in
                         let isMine = comment.userId == vm.user?.id
                         let order = entranceOrder[comment.id] ?? 0
@@ -1381,6 +1430,7 @@ public struct AlbumChatSheet: View {
         defer { sending = false }
         do {
             let ask = await vm.vault.resolveAlbumShareKey(album: album)
+            e2eeActive = (ask != nil)
             let rawCreated: AlbumComment
             if let ask {
                 let (ct, iv) = try PiksCryptoEngine.encryptAlbumChatMessage(
@@ -1398,6 +1448,9 @@ public struct AlbumChatSheet: View {
                     bodyIvB64: iv,
                     askVersion: album.askVersion > 0 ? album.askVersion : 1
                 )
+            } else if albumExpectsE2ee {
+                errorMessage = "Unlock your Vault to send end-to-end encrypted messages."
+                return
             } else {
                 rawCreated = try await vm.container.api.postAlbumComment(
                     albumId: album.id,

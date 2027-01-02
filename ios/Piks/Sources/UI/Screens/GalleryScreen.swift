@@ -158,6 +158,12 @@ private final class GalleryScrubberModel {
 public struct GalleryScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
+    let isPhotosTab: Bool
+
+    public init(vm: PiksViewModel, isPhotosTab: Bool = false) {
+        self.vm = vm
+        self.isPhotosTab = isPhotosTab
+    }
 
     @State private var showBulkTagSheet = false
     @State private var showAlbumCoverPicker = false
@@ -175,7 +181,16 @@ public struct GalleryScreen: View {
     }
 
     private var visibleItems: [MediaItem] {
-        vm.displayedItems
+        // Keep the mounted Photos tab populated with its own feed when another tab is active
+        // so UIScrollView never collapses to height 0 and resets scroll position on tab switches.
+        if isPhotosTab && vm.section != .photos {
+            return vm.photosTabItems
+        }
+        return vm.displayedItems
+    }
+
+    private var isActiveGallery: Bool {
+        isPhotosTab ? (vm.section == .photos) : (vm.section != .photos)
     }
 
     /// The chosen density on iPhone; iPad and landscape add columns so tiles stay about phone-sized.
@@ -306,6 +321,12 @@ public struct GalleryScreen: View {
                                     flatIds: flatIds,
                                     layoutConfig: layoutConfig,
                                     scrubberModel: scrubberModel,
+                                    isPhotosTab: isPhotosTab,
+                                    isActiveGallery: isActiveGallery,
+                                    savedPhotosOffsetY: isPhotosTab ? vm.savedPhotosScrollOffsetY : nil,
+                                    onSavePhotosOffsetY: isPhotosTab ? { offset in vm.savedPhotosScrollOffsetY = offset } : nil,
+                                    pendingReveal: isActiveGallery ? vm.pendingGalleryReveal : nil,
+                                    onConsumedReveal: { nonce in vm.clearPendingGalleryReveal(nonce: nonce) },
                                     getSelectedIds: { vm.selectedIds },
                                     setSelectedIds: { next in vm.selectedIds = next },
                                     onStepDensity: { deltaCols in
@@ -1550,6 +1571,12 @@ private struct GalleryScrollBridge: UIViewRepresentable {
     let flatIds: [String]
     let layoutConfig: GalleryGridLayoutConfig
     let scrubberModel: GalleryScrubberModel
+    let isPhotosTab: Bool
+    let isActiveGallery: Bool
+    let savedPhotosOffsetY: CGFloat?
+    let onSavePhotosOffsetY: ((CGFloat) -> Void)?
+    let pendingReveal: (nonce: Int, mediaId: String)?
+    let onConsumedReveal: (Int) -> Void
     let getSelectedIds: () -> Set<String>
     let setSelectedIds: (Set<String>) -> Void
     let onStepDensity: (Int) -> Void
@@ -1572,6 +1599,11 @@ private struct GalleryScrollBridge: UIViewRepresentable {
         coord.flatIds = flatIds
         coord.layoutConfig = layoutConfig
         coord.scrubberModel = scrubberModel
+        coord.isPhotosTab = isPhotosTab
+        coord.isActiveGallery = isActiveGallery
+        coord.savedPhotosOffsetY = savedPhotosOffsetY
+        coord.onSavePhotosOffsetY = onSavePhotosOffsetY
+        coord.onConsumedReveal = onConsumedReveal
         coord.getSelectedIds = getSelectedIds
         coord.setSelectedIds = setSelectedIds
         coord.onStepDensity = onStepDensity
@@ -1581,7 +1613,12 @@ private struct GalleryScrollBridge: UIViewRepresentable {
             DispatchQueue.main.async { [weak coord, weak uiView] in
                 guard let coord, let uiView else { return }
                 coord.attachIfNeeded(from: uiView)
+                coord.restorePhotosOffsetIfNeeded()
+                coord.applyPendingReveal(pendingReveal)
             }
+        } else {
+            coord.restorePhotosOffsetIfNeeded()
+            coord.applyPendingReveal(pendingReveal)
         }
     }
 
@@ -1598,9 +1635,17 @@ private struct GalleryScrollBridge: UIViewRepresentable {
         var flatIds: [String] = []
         var layoutConfig = GalleryGridLayoutConfig(columns: 3, spacing: 2, aspectRatio: 1.0)
         var scrubberModel: GalleryScrubberModel?
+        var isPhotosTab: Bool = false
+        var isActiveGallery: Bool = true
+        var savedPhotosOffsetY: CGFloat? = nil
+        var onSavePhotosOffsetY: ((CGFloat) -> Void)?
+        var onConsumedReveal: ((Int) -> Void)?
         var getSelectedIds: (() -> Set<String>)?
         var setSelectedIds: ((Set<String>) -> Void)?
         var onStepDensity: ((Int) -> Void)?
+
+        private var didRestoreInitialOffset = false
+        private var lastHandledRevealNonce: Int = 0
 
         private var offsetObservation: NSKeyValueObservation?
         private var longPressGR: UILongPressGestureRecognizer?
@@ -1720,9 +1765,78 @@ private struct GalleryScrollBridge: UIViewRepresentable {
                 }
             }
             updateActiveMonth(in: sv)
+            if isPhotosTab && isActiveGallery && sv.contentSize.height > sv.bounds.height {
+                onSavePhotosOffsetY?(sv.contentOffset.y)
+            }
             if scrollable && (sv.isDragging || sv.isDecelerating) {
                 model.revealBriefly()
             }
+        }
+
+        func restorePhotosOffsetIfNeeded() {
+            guard isPhotosTab, !didRestoreInitialOffset,
+                  let targetY = savedPhotosOffsetY,
+                  let sv = scrollView,
+                  !dayGroups.isEmpty else { return }
+            let minY = -sv.adjustedContentInset.top
+            let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+            guard maxY > minY else { return }
+            didRestoreInitialOffset = true
+            let clamped = min(maxY, max(minY, targetY))
+            if abs(sv.contentOffset.y - clamped) > 1 {
+                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: clamped), animated: false)
+                updateActiveMonth(in: sv)
+            }
+        }
+
+        func applyPendingReveal(_ reveal: (nonce: Int, mediaId: String)?) {
+            guard let reveal,
+                  isActiveGallery,
+                  reveal.nonce != lastHandledRevealNonce,
+                  let sv = scrollView,
+                  !dayGroups.isEmpty,
+                  let anchorView else { return }
+
+            lastHandledRevealNonce = reveal.nonce
+            let metrics = gridMetrics(for: sv)
+            let sectionsTopY = anchorView.convert(.zero, to: sv).y
+            var cursorY: CGFloat = 0
+            var foundCenterY: CGFloat? = nil
+            var foundTopY: CGFloat = 0
+            var foundBottomY: CGFloat = 0
+
+            for group in dayGroups {
+                let leadH = leadingHeight(for: group)
+                if let localIdx = group.items.firstIndex(where: { $0.id == reveal.mediaId }) {
+                    let row = localIdx / metrics.cols
+                    let tileTop = sectionsTopY + cursorY + leadH + GALLERY_DAY_HEADER_BASE_HEIGHT
+                        + CGFloat(row) * (metrics.tileH + metrics.spacing)
+                    foundTopY = tileTop
+                    foundBottomY = tileTop + metrics.tileH
+                    foundCenterY = tileTop + metrics.tileH / 2
+                    break
+                }
+                cursorY += sectionHeight(for: group, metrics: metrics)
+            }
+
+            if let tileCenterY = foundCenterY {
+                let visibleTop = sv.contentOffset.y + sv.adjustedContentInset.top
+                let visibleHeight = max(1, sv.bounds.height - sv.adjustedContentInset.top - sv.adjustedContentInset.bottom)
+                let visibleBottom = visibleTop + visibleHeight
+                let alreadyFullyVisible = foundTopY >= visibleTop && foundBottomY <= visibleBottom
+                if !alreadyFullyVisible {
+                    let minY = -sv.adjustedContentInset.top
+                    let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+                    let desiredY = tileCenterY - sv.adjustedContentInset.top - visibleHeight / 2
+                    let clampedY = min(maxY, max(minY, desiredY))
+                    sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: clampedY), animated: false)
+                    updateActiveMonth(in: sv)
+                    if isPhotosTab {
+                        onSavePhotosOffsetY?(clampedY)
+                    }
+                }
+            }
+            onConsumedReveal?(reveal.nonce)
         }
 
         private func updateActiveMonth(in sv: UIScrollView) {

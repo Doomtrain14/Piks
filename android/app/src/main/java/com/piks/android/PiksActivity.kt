@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.core.spring
@@ -169,12 +170,15 @@ class PiksActivity : FragmentActivity() {
             viewModel.openVaultUnlock()
         }
         intent.getStringExtra("open_album_chat_id")?.takeIf { it.isNotBlank() }?.let { albumId ->
+            intent.removeExtra("open_album_chat_id")
             viewModel.openAlbumChatById(albumId)
         }
         if (intent.getBooleanExtra("open_invitations", false)) {
-            viewModel.navigate(NavSection.ALBUMS)
+            intent.removeExtra("open_invitations")
+            viewModel.openAlbumInvitations()
         }
         intent.getStringExtra("open_album_id")?.takeIf { it.isNotBlank() }?.let { albumId ->
+            intent.removeExtra("open_album_id")
             viewModel.openAlbum(albumId)
         }
 
@@ -732,6 +736,8 @@ private fun PiksRootApp(
                             onDeleteComment = viewModel::deleteAlbumComment,
                             onToggleReaction = viewModel::toggleCommentReaction,
                             onDecryptComment = viewModel::decryptAlbumComment,
+                            onHasEncryptionKey = viewModel::hasChatEncryptionKey,
+                            requireEncryption = user.requireEncryption,
                             realtimeEvents = viewModel.realtimeEvents,
                             sseConnected = state.sseConnected,
                             onMarkRead = viewModel::markAlbumCommentsRead,
@@ -745,6 +751,7 @@ private fun PiksRootApp(
             }
             },
         ) {
+            val photosGridState = rememberLazyGridState()
             val albumSubKey = state.selectedAlbumId
                 ?: state.activeSmartAlbum?.let { "smart_${it.name}" }
                 ?: state.selectedOnDeviceFolder?.let { "device_${it.bucketId}" }
@@ -906,6 +913,9 @@ private fun PiksRootApp(
                             nextCursor = state.nextCursor,
                             loading = state.loadingMedia,
                             refreshing = state.refreshing,
+                            gridState = if (targetSection == NavSection.PHOTOS) photosGridState else rememberLazyGridState(),
+                            pendingRevealMedia = state.pendingRevealMedia,
+                            onConsumedReveal = viewModel::clearPendingReveal,
                             typeFilter = state.typeFilter,
                             encFilter = state.encFilter,
                             dateFrom = state.dateFrom,

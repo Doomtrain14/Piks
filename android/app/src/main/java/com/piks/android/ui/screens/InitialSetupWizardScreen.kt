@@ -99,6 +99,7 @@ import com.piks.android.data.upload.DeviceMediaFolder
 import com.piks.android.ui.components.PiksLogo
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
+import com.piks.android.ui.components.PiksCacheSizeSlider
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksSurfaceCard
 import com.piks.android.ui.components.PiksTextField
@@ -1138,12 +1139,11 @@ private fun LocalCacheStep(
                     style = MaterialTheme.typography.bodySmall,
                     color = c.muted,
                 )
-                PiksSegmentedBar(
+                PiksCacheSizeSlider(
+                    title = "Maximum media cache",
                     options = listOf(0 to "Off", 512 to "512M", 1024 to "1G", 2048 to "2G", 5120 to "5G"),
-                    selected = maxCacheSizeMb,
-                    onSelect = onSelectMaxCache,
-                    equalWidth = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    selectedMb = maxCacheSizeMb,
+                    onSelectMb = onSelectMaxCache,
                 )
             }
 
@@ -1156,12 +1156,11 @@ private fun LocalCacheStep(
                     style = MaterialTheme.typography.bodySmall,
                     color = c.muted,
                 )
-                PiksSegmentedBar(
+                PiksCacheSizeSlider(
+                    title = "Maximum thumbnail cache",
                     options = listOf(0 to "Off", 100 to "100M", 250 to "250M", 500 to "500M", 1024 to "1G"),
-                    selected = maxThumbCacheSizeMb,
-                    onSelect = onSelectMaxThumbCache,
-                    equalWidth = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    selectedMb = maxThumbCacheSizeMb,
+                    onSelectMb = onSelectMaxThumbCache,
                 )
             }
         }

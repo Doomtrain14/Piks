@@ -258,6 +258,8 @@ fun AlbumChatSheet(
     onDeleteComment: suspend (albumId: String, commentId: String) -> Unit,
     onToggleReaction: suspend (albumId: String, commentId: String, emoji: String) -> AlbumComment,
     onDecryptComment: suspend (albumId: String, comment: AlbumComment) -> AlbumComment = { _, c -> c },
+    onHasEncryptionKey: suspend (albumId: String) -> Boolean = { false },
+    requireEncryption: Boolean = false,
     realtimeEvents: SharedFlow<RealtimeServerEvent>? = null,
     sseConnected: Boolean = false,
     onMarkRead: (albumId: String) -> Unit,
@@ -294,6 +296,15 @@ fun AlbumChatSheet(
     var sending by remember { mutableStateOf(false) }
     var serverUnsupported by remember(album.id) { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var e2eeActive by remember(album.id) { mutableStateOf(false) }
+    val albumExpectsE2ee = requireEncryption ||
+        album.askVersion > 0 ||
+        !album.ownerWrappedAskB64.isNullOrBlank() ||
+        album.recipientWrappedAsk != null
+
+    LaunchedEffect(album.id, vaultUnlocked, shareKeyVersion, album.askVersion) {
+        e2eeActive = runCatching { onHasEncryptionKey(album.id) }.getOrDefault(false)
+    }
 
     var draftText by remember { mutableStateOf("") }
     var replyingTo by remember { mutableStateOf<AlbumComment?>(null) }
@@ -514,7 +525,10 @@ fun AlbumChatSheet(
         }
         out
     }
-    val listItemCount = displayComments.size + dayBreaks.size + if (typingPeers.isNotEmpty()) 1 else 0
+    val listItemCount = displayComments.size +
+        dayBreaks.size +
+        (if (e2eeActive || albumExpectsE2ee) 1 else 0) +
+        if (typingPeers.isNotEmpty()) 1 else 0
     // Follow new messages; the first load already starts at the bottom (no visible scroll while the page slides in)
     var followedTailId by remember(album.id) { mutableStateOf(displayComments.lastOrNull()?.id) }
     LaunchedEffect(displayComments.lastOrNull()?.id) {
@@ -673,6 +687,10 @@ fun AlbumChatSheet(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
+                        if (e2eeActive || albumExpectsE2ee) {
+                            ChatEncryptionNotice(e2eeActive = e2eeActive)
+                            Spacer(Modifier.height(20.dp))
+                        }
                         Icon(
                             imageVector = Icons.Outlined.ChatBubbleOutline,
                             contentDescription = null,
@@ -697,6 +715,19 @@ fun AlbumChatSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
                         modifier = Modifier.fillMaxSize(),
                     ) {
+                        if (e2eeActive || albumExpectsE2ee) {
+                            item(key = "e2ee-notice", contentType = "e2ee") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                        .graphicsLayer { alpha = 1f - CHAT_ITEM_FADE * dimProgress },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    ChatEncryptionNotice(e2eeActive = e2eeActive)
+                                }
+                            }
+                        }
                         displayComments.forEach { comment ->
                             dayBreaks[comment.id]?.let { label ->
                                 item(key = "day-${comment.id}", contentType = "day") {
@@ -1626,6 +1657,36 @@ private fun ChatDateBreak(label: String, modifier: Modifier = Modifier) {
                 .background(c.surface)
                 .border(1.dp, c.border, CircleShape)
                 .padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun ChatEncryptionNotice(e2eeActive: Boolean, modifier: Modifier = Modifier) {
+    val c = PiksThemeColors.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (e2eeActive) c.surfaceSubtle else c.warningSoft)
+            .border(1.dp, if (e2eeActive) c.border else c.warning.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Lock,
+            contentDescription = null,
+            tint = if (e2eeActive) c.muted else c.warning,
+            modifier = Modifier.size(13.dp),
+        )
+        Text(
+            text = if (e2eeActive) {
+                "Messages are end-to-end encrypted."
+            } else {
+                "Unlock Vault to read and send encrypted messages."
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = if (e2eeActive) c.muted else c.ink,
         )
     }
 }

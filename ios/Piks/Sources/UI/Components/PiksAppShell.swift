@@ -217,7 +217,7 @@ public struct PiksAppShell: View {
             TabView(selection: tabSelectionBinding) {
                 Tab("Photos", systemImage: activeTab == .photos ? "photo.fill.on.rectangle.fill" : "photo.on.rectangle", value: RootTab.photos) {
                     libraryTab(title: "Photos", section: .photos) {
-                        GalleryScreen(vm: vm)
+                        GalleryScreen(vm: vm, isPhotosTab: true)
                     }
                 }
 
@@ -249,7 +249,7 @@ public struct PiksAppShell: View {
         } else {
             TabView(selection: tabSelectionBinding) {
                 libraryTab(title: "Photos", section: .photos) {
-                    GalleryScreen(vm: vm)
+                    GalleryScreen(vm: vm, isPhotosTab: true)
                 }
                 .tabItem {
                     Label("Photos", systemImage: activeTab == .photos ? "photo.fill.on.rectangle.fill" : "photo.on.rectangle")
@@ -435,7 +435,7 @@ public struct PiksAppShell: View {
         switch vm.section {
         case .photos:
             libraryTab(title: "Photos", section: .photos) {
-                GalleryScreen(vm: vm)
+                GalleryScreen(vm: vm, isPhotosTab: true)
             }
         case .recent:
             libraryTab(title: "Recently Uploaded", section: .recent) {

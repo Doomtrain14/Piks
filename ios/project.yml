@@ -18,8 +18,8 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-    MARKETING_VERSION: "0.1.65"
-    CURRENT_PROJECT_VERSION: "1065"
+    MARKETING_VERSION: "0.1.66"
+    CURRENT_PROJECT_VERSION: "1066"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
@@ -39,6 +39,7 @@ targets:
         INFOPLIST_FILE: Piks/Info.plist
         CODE_SIGN_ENTITLEMENTS: Piks/Piks.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconBlueLight AppIconBlueDark AppIconBlush AppIconBlushLight AppIconBlushDark AppIconCoral AppIconCoralLight AppIconCoralDark AppIconCrimson AppIconCrimsonLight AppIconCrimsonDark AppIconViolet AppIconVioletLight AppIconVioletDark AppIconGreen AppIconGreenLight AppIconGreenDark AppIconAmber AppIconAmberLight AppIconAmberDark AppIconInk AppIconInkLight AppIconInkDark
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO

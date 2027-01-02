@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -145,7 +147,6 @@ fun ShareAlbumSheet(
     var details by remember(album.id) { mutableStateOf<AlbumShareDetails?>(null) }
     var loading by remember(album.id) { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
-    var confirmRotate by remember { mutableStateOf(false) }
     var linkPendingDelete by remember { mutableStateOf<AlbumPublicLink?>(null) }
     var recipientPendingRemove by remember { mutableStateOf<AlbumShareRecipient?>(null) }
     var invitationPendingCancel by remember { mutableStateOf<PendingAlbumInvitation?>(null) }
@@ -295,41 +296,26 @@ fun ShareAlbumSheet(
                                 )
                             }
                         }
-                        if (askVersion > 0) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (encCount > wrappedCount) {
-                                    PiksSecondaryButton(
-                                        text = "Sync ${encCount - wrappedCount}",
-                                        enabled = !busy,
-                                        onClick = {
-                                            scope.launch {
-                                                busy = true
-                                                runCatching { onSyncOrRotateKey(album.id, false) }
-                                                    .onSuccess { pair ->
-                                                        if (pair != null) {
-                                                            pair.first.fill(0)
-                                                            details = pair.second
-                                                            onShowToast("Encrypted album keys synced")
-                                                        }
-                                                    }
-                                                    .onFailure { onShowToast(it.message ?: "Failed to sync") }
-                                                busy = false
+                        if (askVersion > 0 && encCount > wrappedCount) {
+                            PiksSecondaryButton(
+                                text = "Sync ${encCount - wrappedCount}",
+                                enabled = !busy,
+                                onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        runCatching { onSyncOrRotateKey(album.id, false) }
+                                            .onSuccess { pair ->
+                                                if (pair != null) {
+                                                    pair.first.fill(0)
+                                                    details = pair.second
+                                                    onShowToast("Encrypted album keys synced")
+                                                }
                                             }
-                                        },
-                                    )
-                                }
-                                TextButton(
-                                    enabled = !busy,
-                                    onClick = { confirmRotate = true },
-                                ) {
-                                    Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.size(4.dp))
-                                    Text("Rotate key", style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
+                                            .onFailure { onShowToast(it.message ?: "Failed to sync") }
+                                        busy = false
+                                    }
+                                },
+                            )
                         }
                     }
                     if (showEncHint) {
@@ -395,51 +381,79 @@ fun ShareAlbumSheet(
                     modifier = Modifier.padding(vertical = 16.dp),
                 )
             } else if (tab == "people") {
-                // Invite by exact @username (no user directory / suggestions)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        PiksTextField(
-                            value = inviteUsername,
-                            onValueChange = {
-                                inviteUsername = it
-                                inviteError = null
+                // Invite by exact @username (compact single-line input matching iOS layout)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "INVITE BY USERNAME",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.subtle,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.surface)
+                                .border(1.dp, if (!inviteError.isNullOrBlank()) c.danger else c.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (inviteUsername.isEmpty()) {
+                                Text(
+                                    text = "Enter exact @username",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = c.subtle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = inviteUsername,
+                                onValueChange = {
+                                    inviteUsername = it
+                                    inviteError = null
+                                },
+                                enabled = !busy,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
+                                cursorBrush = SolidColor(c.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        PiksPrimaryButton(
+                            text = if (busy) "…" else "Invite",
+                            enabled = !busy && PiksAlbumSharing.cleanUsername(inviteUsername).isNotEmpty(),
+                            modifier = Modifier.height(44.dp),
+                            onClick = {
+                                val typed = inviteUsername
+                                scope.launch {
+                                    busy = true
+                                    inviteError = null
+                                    runCatching {
+                                        onInviteUser(
+                                            album.id,
+                                            typed,
+                                            newCanUpload,
+                                            newAllowDownload,
+                                            requireEncryption || newIncludeEncrypted,
+                                        )
+                                    }.onSuccess { (updated, msg) ->
+                                        details = updated
+                                        inviteUsername = ""
+                                        onShowToast(msg)
+                                    }.onFailure { err ->
+                                        inviteError = PiksAlbumSharing.inviteProblem(err, typed)
+                                    }
+                                    busy = false
+                                }
                             },
-                            label = "Invite by username",
-                            placeholder = "@maria",
-                            enabled = !busy,
                         )
                     }
-                    PiksPrimaryButton(
-                        text = if (busy) "…" else "Invite",
-                        enabled = !busy && PiksAlbumSharing.cleanUsername(inviteUsername).isNotEmpty(),
-                        onClick = {
-                            val typed = inviteUsername
-                            scope.launch {
-                                busy = true
-                                inviteError = null
-                                runCatching {
-                                    onInviteUser(
-                                        album.id,
-                                        typed,
-                                        newCanUpload,
-                                        newAllowDownload,
-                                        requireEncryption || newIncludeEncrypted,
-                                    )
-                                }.onSuccess { (updated, msg) ->
-                                    details = updated
-                                    inviteUsername = ""
-                                    onShowToast(msg)
-                                }.onFailure { err ->
-                                    inviteError = PiksAlbumSharing.inviteProblem(err, typed)
-                                }
-                                busy = false
-                            }
-                        },
-                    )
                 }
 
                 if (!inviteError.isNullOrBlank()) {
@@ -1066,32 +1080,6 @@ fun ShareAlbumSheet(
                 }
             },
             onDismiss = { linkPendingDelete = null },
-        )
-    }
-
-    if (confirmRotate) {
-        PiksConfirmDialog(
-            title = "Rotate album share key?",
-            description = "Generates a new client-side Album Share Key, re-wraps encrypted items and active recipients, and invalidates previously copied #k public link fragments.",
-            confirmLabel = "Rotate Key",
-            danger = true,
-            onConfirm = {
-                confirmRotate = false
-                scope.launch {
-                    busy = true
-                    runCatching { onSyncOrRotateKey(album.id, true) }
-                        .onSuccess { pair ->
-                            if (pair != null) {
-                                pair.first.fill(0)
-                                details = pair.second
-                                onShowToast("Album share key rotated — re-copy encrypted public links")
-                            }
-                        }
-                        .onFailure { onShowToast(it.message ?: "Failed to rotate key") }
-                    busy = false
-                }
-            },
-            onDismiss = { confirmRotate = false },
         )
     }
 }

@@ -165,6 +165,7 @@ import com.piks.android.ui.components.PiksIconVaultShield
 import com.piks.android.ui.components.PiksPlanAvatar
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
+import com.piks.android.ui.components.PiksCacheSizeSlider
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksSurfaceCard
 import com.piks.android.ui.components.PiksTextField
@@ -1604,16 +1605,12 @@ fun SettingsScreen(
                         )
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Maximum cache size", style = MaterialTheme.typography.labelMedium, color = c.muted)
-                    PiksSegmentedBar(
-                        options = listOf(0 to "Off", 256 to "256M", 512 to "512M", 1024 to "1G", 2048 to "2G", 5120 to "5G"),
-                        selected = maxCacheSizeMb,
-                        onSelect = onSetMaxCacheSizeMb,
-                        equalWidth = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                PiksCacheSizeSlider(
+                    title = "Maximum cache size",
+                    options = listOf(0 to "Off", 256 to "256M", 512 to "512M", 1024 to "1G", 2048 to "2G", 5120 to "5G"),
+                    selectedMb = maxCacheSizeMb,
+                    onSelectMb = onSetMaxCacheSizeMb,
+                )
                 PiksSecondaryButton(
                     text = "Clear Cache (${FormatUtils.formatBytes(cacheStats.usedBytes)})",
                     enabled = cacheStats.usedBytes > 0L,
@@ -1682,16 +1679,12 @@ fun SettingsScreen(
                         )
                     }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Maximum thumbnail cache size", style = MaterialTheme.typography.labelMedium, color = c.muted)
-                    PiksSegmentedBar(
-                        options = listOf(0 to "Off", 50 to "50M", 100 to "100M", 250 to "250M", 500 to "500M", 1024 to "1G"),
-                        selected = maxThumbCacheSizeMb,
-                        onSelect = onSetMaxThumbCacheSizeMb,
-                        equalWidth = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                PiksCacheSizeSlider(
+                    title = "Maximum thumbnail cache size",
+                    options = listOf(0 to "Off", 50 to "50M", 100 to "100M", 250 to "250M", 500 to "500M", 1024 to "1G"),
+                    selectedMb = maxThumbCacheSizeMb,
+                    onSelectMb = onSetMaxThumbCacheSizeMb,
+                )
                 PiksSecondaryButton(
                     text = "Clear Thumbnail Cache (${FormatUtils.formatBytes(cacheStats.thumbUsedBytes)})",
                     enabled = cacheStats.thumbUsedBytes > 0L,

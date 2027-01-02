@@ -196,7 +196,7 @@ fun LightboxScreen(
     vaultStatus: VaultStatus,
     activeDownload: DownloadProgressState?,
     container: AppContainer,
-    onClose: () -> Unit,
+    onClose: (lastViewedMediaId: String?) -> Unit,
     onToggleFavorite: (MediaItem) -> Unit,
     onAddToAlbum: (MediaItem) -> Unit,
     onDownload: (MediaItem) -> Unit,
@@ -238,7 +238,7 @@ fun LightboxScreen(
         if (isVideoFullscreen) {
             isVideoFullscreen = false
         } else {
-            onClose()
+            onClose(currentItem?.id)
         }
     }
 
@@ -317,7 +317,7 @@ fun LightboxScreen(
     }
 
     if (currentItem == null) {
-        LaunchedEffect(Unit) { onClose() }
+        LaunchedEffect(Unit) { onClose(null) }
         return
     }
 
@@ -390,7 +390,7 @@ fun LightboxScreen(
                     },
                     onVerticalDismissEnd = { dragY ->
                         if (dragY >= dismissThresholdPx) {
-                            onClose()
+                            onClose(currentItem.id)
                         } else {
                             isDismissDragging = false
                             dismissDragY = 0f
@@ -434,7 +434,7 @@ fun LightboxScreen(
                     LightboxTopCircleButton(
                         icon = Icons.AutoMirrored.Outlined.ArrowBack,
                         contentDescription = "Close",
-                        onClick = onClose,
+                        onClick = { onClose(currentItem.id) },
                     )
                     Column(modifier = Modifier.weight(1f).padding(horizontal = 2.dp)) {
                         Row(

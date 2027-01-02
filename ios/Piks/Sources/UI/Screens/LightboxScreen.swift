@@ -470,8 +470,7 @@ public struct LightboxScreen: View {
     }
 
     private func closeLightbox() {
-        vm.lightboxIndex = nil
-        vm.customLightboxItems = nil
+        vm.closeLightbox(lastViewedMediaId: currentItem?.id)
     }
 }
 

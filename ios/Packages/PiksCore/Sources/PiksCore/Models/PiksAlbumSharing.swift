@@ -156,6 +156,18 @@ public enum PiksAlbumSharing {
         return ([invitation] + list).sorted { $0.createdAt > $1.createdAt }
     }
 
+    public static func invitationTitle(_ invitation: AlbumInvitation) -> String {
+        let trimmed = invitation.inviter.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let who = !trimmed.isEmpty ? trimmed : (invitation.inviter.username.isEmpty ? "Someone" : "@\(invitation.inviter.username)")
+        return "\(who) invited you to \"\(invitation.albumName)\""
+    }
+
+    public static func joined(_ displayName: String, albumName: String) -> String {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let who = trimmed.isEmpty ? "Someone" : trimmed
+        return "\(who) joined \"\(albumName)\""
+    }
+
     public static func stillLocked(_ album: AlbumSummary) -> String {
         let owner: String
         if let dn = album.ownerDisplayName, !dn.trimmingCharacters(in: .whitespaces).isEmpty {

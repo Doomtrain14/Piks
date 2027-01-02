@@ -242,6 +242,7 @@ data class MainUiState(
 
     val lightboxIndex: Int? = null,
     val customLightboxItems: List<MediaItem>? = null,
+    val pendingRevealMedia: Pair<Long, String>? = null,
     val editingMedia: MediaItem? = null,
     val activeDownload: DownloadProgressState? = null,
     val downloadQueue: List<DownloadTaskItem> = emptyList(),
@@ -1290,6 +1291,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     private suspend fun clearSignedInState(notice: PiksSignInNotice? = null, forgetAccount: Boolean = false) {
         accountDeletion.close()
+        cachedPhotosFeed = null
         container.cookieJar.clear()
         container.settingsStore.setPendingAccountDeletion(null)
         container.settingsStore.saveCachedUserProfile(null, container.api.baseUrl())
@@ -2011,23 +2013,59 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     // --- Navigation & Filters ---
 
+    private data class PhotosFeedSnapshot(
+        val items: List<MediaItem>,
+        val nextCursor: String?,
+        val totalCount: Int,
+        val filterKey: String,
+    )
+
+    private var cachedPhotosFeed: PhotosFeedSnapshot? = null
+    private var revealNonce: Long = 0L
+
+    private fun photosFilterKey(type: String, enc: String, from: String, to: String): String =
+        "$type|$enc|$from|$to"
+
+    private fun snapshotPhotosFeedIfActive(state: MainUiState = _state.value) {
+        if (state.section == NavSection.PHOTOS && state.items.isNotEmpty()) {
+            cachedPhotosFeed = PhotosFeedSnapshot(
+                items = state.items,
+                nextCursor = state.nextCursor,
+                totalCount = state.totalCount,
+                filterKey = photosFilterKey(state.typeFilter, state.encFilter, state.dateFrom, state.dateTo),
+            )
+        }
+    }
+
     fun navigate(section: NavSection) {
-        val prevSection = _state.value.section
+        val current = _state.value
+        val prevSection = current.section
         val sectionChanged = prevSection != section
         if (sectionChanged) {
+            if (prevSection == NavSection.PHOTOS) {
+                snapshotPhotosFeedIfActive(current)
+            }
             mediaFetchJob?.cancel()
         }
-        val nextAlbumId = if (section == NavSection.ALBUMS) _state.value.selectedAlbumId else null
-        val nextSmartAlbum = if (section == NavSection.ALBUMS) _state.value.activeSmartAlbum else null
-        val nextDeviceFolder = if (section == NavSection.LIBRARY) _state.value.selectedOnDeviceFolder else null
-        val clearForNewGallery = sectionChanged && (
+        val nextAlbumId = if (section == NavSection.ALBUMS) current.selectedAlbumId else null
+        val nextSmartAlbum = if (section == NavSection.ALBUMS) current.activeSmartAlbum else null
+        val nextDeviceFolder = if (section == NavSection.LIBRARY) current.selectedOnDeviceFolder else null
+        val leavingSearch = sectionChanged && prevSection == NavSection.SEARCH && section != NavSection.SEARCH
+        val nextTypeFilter = if (leavingSearch) "all" else current.typeFilter
+        val nextEncFilter = if (leavingSearch) "all" else current.encFilter
+        val restoredPhotos = if (sectionChanged && section == NavSection.PHOTOS) {
+            val expectedKey = photosFilterKey(nextTypeFilter, nextEncFilter, current.dateFrom, current.dateTo)
+            cachedPhotosFeed?.takeIf { it.filterKey == expectedKey && it.items.isNotEmpty() }
+        } else {
+            null
+        }
+        val clearForNewGallery = sectionChanged && restoredPhotos == null && (
             section == NavSection.PHOTOS ||
                 section == NavSection.RECENT ||
                 section == NavSection.FAVORITES ||
                 section == NavSection.TRASH ||
                 section == NavSection.ALBUMS
             )
-        val leavingSearch = sectionChanged && prevSection == NavSection.SEARCH && section != NavSection.SEARCH
         _state.update {
             it.copy(
                 section = section,
@@ -2038,18 +2076,36 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 deletingIds = emptySet(),
                 searchQuery = if (leavingSearch) "" else it.searchQuery,
                 smartSearchHits = if (leavingSearch) emptyList() else it.smartSearchHits,
-                typeFilter = if (leavingSearch) "all" else it.typeFilter,
-                encFilter = if (leavingSearch) "all" else it.encFilter,
-                items = if (clearForNewGallery) emptyList() else it.items,
-                nextCursor = if (clearForNewGallery) null else it.nextCursor,
-                totalCount = if (clearForNewGallery) 0 else it.totalCount,
-                loadingMedia = if (clearForNewGallery && (section != NavSection.ALBUMS || nextAlbumId != null || nextSmartAlbum != null)) true else it.loadingMedia,
+                typeFilter = nextTypeFilter,
+                encFilter = nextEncFilter,
+                items = when {
+                    restoredPhotos != null -> restoredPhotos.items
+                    clearForNewGallery -> emptyList()
+                    else -> it.items
+                },
+                nextCursor = when {
+                    restoredPhotos != null -> restoredPhotos.nextCursor
+                    clearForNewGallery -> null
+                    else -> it.nextCursor
+                },
+                totalCount = when {
+                    restoredPhotos != null -> restoredPhotos.totalCount
+                    clearForNewGallery -> 0
+                    else -> it.totalCount
+                },
+                loadingMedia = when {
+                    restoredPhotos != null -> false
+                    clearForNewGallery && (section != NavSection.ALBUMS || nextAlbumId != null || nextSmartAlbum != null) -> true
+                    else -> it.loadingMedia
+                },
             )
         }
         when (section) {
             NavSection.PHOTOS -> {
-                fetchMediaPage(null)
-                loadMemories()
+                if (restoredPhotos == null && (sectionChanged || _state.value.items.isEmpty())) {
+                    fetchMediaPage(null)
+                }
+                if (_state.value.memories.isEmpty()) loadMemories()
             }
             NavSection.RECENT -> fetchMediaPage(null)
             NavSection.FAVORITES -> fetchMediaPage(null)
@@ -2082,6 +2138,29 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 refreshUserProfile()
                 refreshCacheStats()
             }
+        }
+    }
+
+    fun openAlbumInvitations() {
+        mediaFetchJob?.cancel()
+        _state.update {
+            it.copy(
+                section = NavSection.ALBUMS,
+                selectedAlbumId = null,
+                activeSmartAlbum = null,
+                selectedOnDeviceFolder = null,
+                selectedIds = emptySet(),
+                deletingIds = emptySet(),
+                lightboxIndex = null,
+                customLightboxItems = null,
+                chatTargetAlbum = null,
+                chatAttachedMedia = null,
+            )
+        }
+        container.realtimeHub.activeChatAlbumId = null
+        viewModelScope.launch {
+            loadAlbums()
+            container.realtimeHub.invitations.refresh()
         }
     }
 
@@ -2467,6 +2546,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     // --- Media Loading ---
 
     fun refreshLibrary() {
+        cachedPhotosFeed = null
         viewModelScope.launch {
             _state.update { it.copy(refreshing = true) }
             loadAlbums()
@@ -2580,6 +2660,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     serverUnreachable = false,
                 )
             }
+            if (s.section == NavSection.PHOTOS) {
+                snapshotPhotosFeedIfActive(_state.value)
+            }
             // Batch-warm encrypted metadata for client-side search filtering with a single UI update
             if (s.searchQuery.isNotBlank() && container.vaultManager.isUnlocked()) {
                 val encItems = res.items.filter { it.isEncrypted }
@@ -2651,8 +2734,25 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         container.vaultManager.touchActivity()
     }
 
-    fun closeLightbox() {
-        _state.update { it.copy(lightboxIndex = null, customLightboxItems = null) }
+    fun closeLightbox(lastViewedMediaId: String? = null) {
+        _state.update { cur ->
+            val reveal = if (!lastViewedMediaId.isNullOrBlank() && cur.customLightboxItems == null) {
+                (++revealNonce) to lastViewedMediaId
+            } else {
+                cur.pendingRevealMedia
+            }
+            cur.copy(
+                lightboxIndex = null,
+                customLightboxItems = null,
+                pendingRevealMedia = reveal,
+            )
+        }
+    }
+
+    fun clearPendingReveal(nonce: Long) {
+        _state.update { cur ->
+            if (cur.pendingRevealMedia?.first == nonce) cur.copy(pendingRevealMedia = null) else cur
+        }
     }
 
     // --- In-App Photo Editor ---
@@ -2711,6 +2811,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     fun toggleFavorite(item: MediaItem) {
         val nextFav = !item.isFavorite
+        cachedPhotosFeed = cachedPhotosFeed?.let { snap ->
+            snap.copy(items = snap.items.map { if (it.id == item.id) it.copy(isFavorite = nextFav) else it })
+        }
         _state.update { cur ->
             val updated = cur.items.map { if (it.id == item.id) it.copy(isFavorite = nextFav) else it }
             val updatedCustom = cur.customLightboxItems?.map {
@@ -3157,11 +3260,18 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     /** Call whenever items go to Trash, so People, its counts and Search drop them right away. */
     private fun onMediaTrashed(ids: Collection<String>) {
+        val idSet = ids.toSet()
+        cachedPhotosFeed = cachedPhotosFeed?.let { snap ->
+            val filtered = snap.items.filterNot { it.id in idSet }
+            val removed = snap.items.size - filtered.size
+            snap.copy(items = filtered, totalCount = (snap.totalCount - removed).coerceAtLeast(0))
+        }
         container.faceClustering.markMediaTrashed(ids)
-        hideFromLoadedResults(ids.toSet())
+        hideFromLoadedResults(idSet)
     }
 
     private fun onMediaRestored(ids: Collection<String>) {
+        cachedPhotosFeed = null
         container.faceClustering.markMediaRestored(ids)
         when (_state.value.section) {
             NavSection.SEARCH -> startSmartSearch(_state.value.searchQuery.trim())
@@ -3173,6 +3283,12 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     /** Call only once the server has confirmed a permanent delete: this forgets the photos' faces for good. */
     private fun onMediaPurged(ids: Collection<String>) {
+        val idSet = ids.toSet()
+        cachedPhotosFeed = cachedPhotosFeed?.let { snap ->
+            val filtered = snap.items.filterNot { it.id in idSet }
+            val removed = snap.items.size - filtered.size
+            snap.copy(items = filtered, totalCount = (snap.totalCount - removed).coerceAtLeast(0))
+        }
         container.faceClustering.purgeMedia(ids)
         ids.forEach { smartSearchItemCache.remove(it) }
         hideFromLoadedResults(ids.toSet())
@@ -4085,6 +4201,23 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         return ask to version
     }
 
+    suspend fun hasChatEncryptionKey(albumId: String): Boolean {
+        val askPair = resolveChatAsk(albumId) ?: return false
+        askPair.first.fill(0)
+        return true
+    }
+
+    private fun albumExpectsChatE2ee(albumId: String): Boolean {
+        val album = findAlbumById(albumId)
+        val requireEnc = _state.value.user?.requireEncryption == true
+        return requireEnc ||
+            album != null && (
+                album.askVersion > 0 ||
+                    !album.ownerWrappedAskB64.isNullOrBlank() ||
+                    album.recipientWrappedAsk != null
+                )
+    }
+
     private fun decryptCommentWithAsk(albumId: String, comment: AlbumComment, ask: ByteArray?): AlbumComment {
         if (!comment.isEncrypted && !comment.replyToIsEncrypted) return comment
         if (ask == null) return comment
@@ -4154,6 +4287,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     askVersion = askPair.second,
                 )
                 decryptCommentWithAsk(albumId, created, askPair.first)
+            } else if (albumExpectsChatE2ee(albumId)) {
+                throw IllegalStateException("Unlock your Vault to send end-to-end encrypted messages.")
             } else {
                 container.api.postAlbumComment(albumId, body, parentId, mediaId)
             }

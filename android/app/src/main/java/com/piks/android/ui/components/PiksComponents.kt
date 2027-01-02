@@ -1,11 +1,14 @@
 package com.piks.android.ui.components
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +35,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,10 +45,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -403,5 +411,113 @@ fun SettingsStatusBadge(label: String, fg: Color, bg: Color) {
             color = fg,
             fontWeight = FontWeight.Bold,
         )
+    }
+}
+
+/**
+ * Discrete slider with predefined cache size stops (Android only).
+ * Snaps strictly to the supplied `(mb, label)` stops and clearly displays the active value.
+ */
+@Composable
+fun PiksCacheSizeSlider(
+    title: String,
+    options: List<Pair<Int, String>>,
+    selectedMb: Int,
+    onSelectMb: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = PiksThemeColors.current
+    val view = LocalView.current
+    if (options.isEmpty()) return
+
+    val selectedIndex = remember(options, selectedMb) {
+        val exact = options.indexOfFirst { it.first == selectedMb }
+        if (exact >= 0) exact else options.indices.minByOrNull { kotlin.math.abs(options[it].first - selectedMb) } ?: 0
+    }
+    val selectedOption = options[selectedIndex]
+    val displayValue = remember(selectedOption) {
+        when {
+            selectedOption.first == 0 -> "Off"
+            selectedOption.first >= 1024 && selectedOption.first % 1024 == 0 -> "${selectedOption.first / 1024} GB"
+            else -> "${selectedOption.first} MB"
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                color = c.muted,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(c.accentSoft)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = displayValue,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = c.accentInk,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        Slider(
+            value = selectedIndex.toFloat(),
+            onValueChange = { raw ->
+                val nextIdx = raw.roundToInt().coerceIn(0, options.lastIndex)
+                val nextMb = options[nextIdx].first
+                if (nextMb != selectedMb) {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onSelectMb(nextMb)
+                }
+            },
+            valueRange = 0f..options.lastIndex.toFloat(),
+            steps = (options.size - 2).coerceAtLeast(0),
+            colors = SliderDefaults.colors(
+                thumbColor = c.accent,
+                activeTrackColor = c.accent,
+                inactiveTrackColor = c.borderStrong,
+                activeTickColor = c.surface,
+                inactiveTickColor = c.subtle,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            options.forEachIndexed { idx, (mb, label) ->
+                val active = idx == selectedIndex
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) c.accentInk else c.subtle,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable {
+                            if (mb != selectedMb) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                onSelectMb(mb)
+                            }
+                        }
+                        .padding(horizontal = 3.dp, vertical = 2.dp),
+                )
+            }
+        }
     }
 }

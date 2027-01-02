@@ -49,9 +49,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -289,6 +291,9 @@ fun GalleryScreen(
     trashSizeBytes: Long = 0L,
     trashRetentionDays: Int = 30,
     smartAlbumTitle: String? = null,
+    gridState: LazyGridState = rememberLazyGridState(),
+    pendingRevealMedia: Pair<Long, String>? = null,
+    onConsumedReveal: (Long) -> Unit = {},
     onOpenVaultUnlock: () -> Unit,
     onOpenUpload: () -> Unit,
 ) {
@@ -311,7 +316,6 @@ fun GalleryScreen(
         (if (encFilter != "all") 1 else 0) +
         (if (dateFrom.isNotBlank() || dateTo.isNotBlank()) 1 else 0)
 
-    val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
 
@@ -464,6 +468,49 @@ fun GalleryScreen(
                     }
                 }
             }
+    }
+
+    val latestOnConsumedReveal by rememberUpdatedState(onConsumedReveal)
+    LaunchedEffect(pendingRevealMedia, timelineRows, headerSlotOffset) {
+        val (nonce, targetId) = pendingRevealMedia ?: return@LaunchedEffect
+        if (timelineRows.isEmpty()) return@LaunchedEffect
+        val rowIndex = timelineRows.indexOfFirst { it is TimelineRowItem.MediaTile && it.item.id == targetId }
+        if (rowIndex < 0) {
+            // Photo was deleted or filtered out; consume cleanly without jumping
+            latestOnConsumedReveal(nonce)
+            return@LaunchedEffect
+        }
+        val gridIndex = headerSlotOffset + rowIndex
+        fun centerDeltaFor(itemKey: String): Float? {
+            val layout = gridState.layoutInfo
+            val info = layout.visibleItemsInfo.firstOrNull { it.key == itemKey } ?: return null
+            val viewportHeight = (layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding)
+                .coerceAtLeast(1)
+            val itemCenter = info.offset.y + info.size.height / 2f
+            val viewportCenter = viewportHeight / 2f
+            return itemCenter - viewportCenter
+        }
+        val existingDelta = centerDeltaFor(targetId)
+        if (existingDelta != null) {
+            // Already mounted: gently recenter only if near top/bottom edge
+            val layout = gridState.layoutInfo
+            val info = layout.visibleItemsInfo.firstOrNull { it.key == targetId }
+            val viewportHeight = (layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding)
+                .coerceAtLeast(1)
+            val comfortablyVisible = info != null &&
+                info.offset.y >= 0 &&
+                (info.offset.y + info.size.height) <= viewportHeight
+            if (!comfortablyVisible) {
+                gridState.scrollBy(existingDelta)
+            }
+        } else {
+            gridState.scrollToItem(index = gridIndex, scrollOffset = 0)
+            withFrameNanos { }
+            centerDeltaFor(targetId)?.let { delta ->
+                gridState.scrollBy(delta)
+            }
+        }
+        latestOnConsumedReveal(nonce)
     }
 
     var tileStartPaddingPx by remember { mutableIntStateOf(0) }

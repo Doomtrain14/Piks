@@ -32,6 +32,12 @@ struct PiksApp: App {
         PiksNotificationManager.shared.onOpenAlbumChat = { [weak vm] albumId in
             vm?.openAlbumChatById(albumId)
         }
+        PiksNotificationManager.shared.onOpenAlbumInvitations = { [weak vm] in
+            vm?.openAlbumInvitations()
+        }
+        PiksNotificationManager.shared.onOpenAlbum = { [weak vm] albumId in
+            vm?.openAlbumById(albumId)
+        }
         _container = State(initialValue: c)
         _viewModel = State(initialValue: vm)
     }

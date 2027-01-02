@@ -307,6 +307,34 @@ public final class PiksViewModel {
 
     public var lightboxIndex: Int? = nil
     public var customLightboxItems: [MediaItem]? = nil
+    public var pendingGalleryReveal: (nonce: Int, mediaId: String)? = nil
+    @ObservationIgnored private var galleryRevealNonce: Int = 0
+
+    // Preserved Photos tab feed & scroll position across tab switches (zero reload / flicker)
+    public var photosTabItems: [MediaItem] = []
+    public var photosTabNextCursor: String? = nil
+    public var photosTabTotalCount: Int = 0
+    @ObservationIgnored private var photosTabFilterKey: String = ""
+    @ObservationIgnored public var savedPhotosScrollOffsetY: CGFloat? = nil
+
+    private func currentPhotosFilterKey(type: String? = nil, enc: String? = nil) -> String {
+        "\(type ?? typeFilter)|\(enc ?? encFilter)|\(dateFrom)|\(dateTo)"
+    }
+
+    public func closeLightbox(lastViewedMediaId: String? = nil) {
+        if let id = lastViewedMediaId, !id.isEmpty, customLightboxItems == nil {
+            galleryRevealNonce += 1
+            pendingGalleryReveal = (galleryRevealNonce, id)
+        }
+        lightboxIndex = nil
+        customLightboxItems = nil
+    }
+
+    public func clearPendingGalleryReveal(nonce: Int) {
+        if pendingGalleryReveal?.nonce == nonce {
+            pendingGalleryReveal = nil
+        }
+    }
     public var activeDownload: DownloadProgressState? = nil
     public var downloadQueue: [DownloadTaskItem] = []
     public var activeTransfersTab: TransfersTab = .uploads
@@ -398,6 +426,36 @@ public final class PiksViewModel {
             if let found = albums.first(where: { $0.id == albumId }) ?? sharedAlbums.first(where: { $0.id == albumId }) {
                 openAlbum(found)
                 openAlbumChat(album: found)
+            }
+        }
+    }
+
+    /// Opens the Albums overview directly at the pending Invitations section (e.g., when tapping an invitation notification).
+    public func openAlbumInvitations() {
+        lightboxIndex = nil
+        customLightboxItems = nil
+        chatTarget = nil
+        activeSheet = nil
+        selectedAlbumId = nil
+        activeSmartAlbum = nil
+        selectedOnDeviceFolder = nil
+        navigate(to: .albums)
+        Task { await refreshInvitations() }
+    }
+
+    public func openAlbumById(_ albumId: String) {
+        lightboxIndex = nil
+        customLightboxItems = nil
+        chatTarget = nil
+        activeSheet = nil
+        if let existing = albums.first(where: { $0.id == albumId }) ?? sharedAlbums.first(where: { $0.id == albumId }) {
+            openAlbum(existing)
+            return
+        }
+        Task {
+            await loadAlbums()
+            if let found = albums.first(where: { $0.id == albumId }) ?? sharedAlbums.first(where: { $0.id == albumId }) {
+                openAlbum(found)
             }
         }
     }
@@ -522,17 +580,30 @@ public final class PiksViewModel {
             if let inv = event.invitation {
                 invitationsSupportedOnServer = true
                 invitations = PiksAlbumSharing.withInvitation(invitations, inv)
+                if event.type == "invitation_received" {
+                    dispatchInvitationNotificationIfNeeded(inv)
+                }
             }
         case "invitation_removed":
             sseConnected = true
             if let id = event.invitationId {
                 invitations.removeAll { $0.id == id }
+                PiksNotificationManager.shared.cancelAlbumInvitation(id: id)
             }
         case "invitation_accepted":
             sseConnected = true
             if let albumName = event.albumName, !albumName.isEmpty {
                 let name = (event.displayName ?? "").isEmpty ? "Someone" : event.displayName!
-                showToast("\(name) joined \"\(albumName)\"")
+                if isAppActive {
+                    showToast("\(name) joined \"\(albumName)\"")
+                } else if let albumId = event.albumId, !albumId.isEmpty {
+                    PiksNotificationManager.shared.notifyAlbumInvitationAccepted(
+                        invitationId: event.invitationId,
+                        albumId: albumId,
+                        albumName: albumName,
+                        displayName: name
+                    )
+                }
             }
             Task { await loadAlbums() }
         case "album_keys_ready":
@@ -547,6 +618,19 @@ public final class PiksViewModel {
     private func isViewingChat(albumId: String) -> Bool {
         guard isAppActive, let chat = chatTarget else { return false }
         return chat.album.id == albumId
+    }
+
+    /// True when the Albums overview (which displays pending invitations at the top) is currently on screen.
+    private var isViewingAlbumsOverview: Bool {
+        isAppActive && section == .albums && selectedAlbumId == nil && activeSmartAlbum == nil
+            && chatTarget == nil && lightboxIndex == nil
+    }
+
+    private func dispatchInvitationNotificationIfNeeded(_ invitation: AlbumInvitation) {
+        PiksNotificationManager.shared.notifyAlbumInvitation(
+            invitation,
+            alreadyOnScreen: isViewingAlbumsOverview
+        )
     }
 
     private func dispatchNotificationIfNeeded(_ notif: AlbumActivityNotification) {
@@ -620,8 +704,8 @@ public final class PiksViewModel {
         guard let currentUser = user, !notificationsUnsupportedOnServer else { return }
         do {
             let resp = try await container.api.listNotifications(unreadOnly: true, limit: 30)
-            if let pendingCount = resp.pendingInvitationCount, pendingCount != invitations.count {
-                Task { await refreshInvitations() }
+            if let pendingCount = resp.pendingInvitationCount, pendingCount > 0 || pendingCount != invitations.count {
+                await refreshInvitations()
             }
             var counts: [String: Int] = [:]
             for notif in resp.notifications where !notif.isRead {
@@ -1969,6 +2053,12 @@ public final class PiksViewModel {
         pendingSharedFileURLs = []
         lightboxIndex = nil
         customLightboxItems = nil
+        pendingGalleryReveal = nil
+        photosTabItems = []
+        photosTabNextCursor = nil
+        photosTabTotalCount = 0
+        photosTabFilterKey = ""
+        savedPhotosScrollOffsetY = nil
         selectedAlbumId = nil
         section = .photos
         showInitialSetupWizard = false
@@ -2258,7 +2348,14 @@ public final class PiksViewModel {
         let nextAlbumId = (section != target && target != .albums) ? nil : selectedAlbumId
         let sectionChanged = section != target
         updateNavTransition(fromSection: prevSection, toSection: target, fromAlbumId: prevAlbumId, toAlbumId: nextAlbumId)
+        var restoredPhotos = false
         if sectionChanged {
+            if prevSection == .photos && !items.isEmpty {
+                photosTabItems = items
+                photosTabNextCursor = nextCursor
+                photosTabTotalCount = totalCount
+                photosTabFilterKey = currentPhotosFilterKey()
+            }
             selectedIds = []
             deletingIds = []
             if prevSection == .search && target != .search {
@@ -2272,7 +2369,14 @@ public final class PiksViewModel {
                 activeSmartAlbum = nil
                 selectedOnDeviceFolder = nil
             }
-            if target == .photos || target == .favorites || target == .trash || target == .albums {
+            if target == .photos && !photosTabItems.isEmpty && photosTabFilterKey == currentPhotosFilterKey() {
+                mediaLoadGeneration += 1
+                items = photosTabItems
+                nextCursor = photosTabNextCursor
+                totalCount = photosTabTotalCount
+                loadingMedia = false
+                restoredPhotos = true
+            } else if target == .photos || target == .favorites || target == .trash || target == .albums {
                 mediaLoadGeneration += 1
                 items = []
                 nextCursor = nil
@@ -2282,7 +2386,11 @@ public final class PiksViewModel {
         }
         section = target
         switch target {
-        case .photos, .recent, .favorites, .trash:
+        case .photos:
+            if !restoredPhotos && (sectionChanged || items.isEmpty) {
+                Task { await loadMedia(reset: true) }
+            }
+        case .recent, .favorites, .trash:
             Task { await loadMedia(reset: true) }
         case .library:
             Task {
@@ -2662,6 +2770,12 @@ public final class PiksViewModel {
             }
             nextCursor = resp.nextCursor
             totalCount = resp.totalCount
+            if targetSection == .photos && trimmedQuery.isEmpty {
+                photosTabItems = items
+                photosTabNextCursor = nextCursor
+                photosTabTotalCount = totalCount
+                photosTabFilterKey = currentPhotosFilterKey()
+            }
 
             // Batch-decrypt metadata on background GCD queue (1 MainActor notification at end)
             if vault.isUnlocked() {
@@ -2976,6 +3090,14 @@ public final class PiksViewModel {
     private func removeItemsFromLocalState(ids: [String]) {
         let idSet = Set(ids)
         items.removeAll { idSet.contains($0.id) }
+        if !photosTabItems.isEmpty {
+            let before = photosTabItems.count
+            photosTabItems.removeAll { idSet.contains($0.id) }
+            let removed = before - photosTabItems.count
+            if removed > 0 {
+                photosTabTotalCount = max(0, photosTabTotalCount - removed)
+            }
+        }
         if let custom = customLightboxItems {
             let filtered = custom.filter { !idSet.contains($0.id) }
             customLightboxItems = filtered.isEmpty ? nil : filtered
@@ -2997,6 +3119,7 @@ public final class PiksViewModel {
 
     public func restoreFromTrash(ids: [String]) async {
         guard !ids.isEmpty else { return }
+        photosTabFilterKey = ""
         do {
             _ = try await container.api.bulkMediaAction(ids: ids, action: "restore")
             mediaWasRestored(ids)
@@ -3411,6 +3534,10 @@ public final class PiksViewModel {
         do {
             let list = try await container.api.listInvitations()
             invitations = list
+            PiksNotificationManager.shared.keepOnlyInvitations(ids: Set(list.map(\.id)))
+            for inv in list.reversed() {
+                dispatchInvitationNotificationIfNeeded(inv)
+            }
         } catch let err as ApiException where err.status == 404 {
             invitationsSupportedOnServer = false
             invitations = []
@@ -3423,12 +3550,14 @@ public final class PiksViewModel {
         do {
             let joined = try await container.api.acceptInvitation(id: invitation.id)
             invitations.removeAll { $0.id == invitation.id }
+            PiksNotificationManager.shared.cancelAlbumInvitation(id: invitation.id)
             await loadAlbums()
             showToast("\"\(invitation.albumName)\" is now in your albums")
             return joined
         } catch let err as ApiException {
             if err.code == "INVITATION_NOT_FOUND" {
                 invitations.removeAll { $0.id == invitation.id }
+                PiksNotificationManager.shared.cancelAlbumInvitation(id: invitation.id)
             }
             showToast(PiksAlbumSharing.problem(err))
             return nil
@@ -3442,10 +3571,12 @@ public final class PiksViewModel {
         do {
             try await container.api.declineInvitation(id: invitation.id)
             invitations.removeAll { $0.id == invitation.id }
+            PiksNotificationManager.shared.cancelAlbumInvitation(id: invitation.id)
             showToast("Invitation declined")
         } catch let err as ApiException {
             if err.code == "INVITATION_NOT_FOUND" {
                 invitations.removeAll { $0.id == invitation.id }
+                PiksNotificationManager.shared.cancelAlbumInvitation(id: invitation.id)
             }
             showToast(PiksAlbumSharing.problem(err))
         } catch {
@@ -4507,6 +4638,9 @@ public final class PiksViewModel {
     private func replaceMediaItem(_ updated: MediaItem) {
         if let idx = items.firstIndex(where: { $0.id == updated.id }) {
             items[idx] = updated
+        }
+        if let idx = photosTabItems.firstIndex(where: { $0.id == updated.id }) {
+            photosTabItems[idx] = updated
         }
         if section == .favorites && !updated.isFavorite {
             items.removeAll { $0.id == updated.id }
