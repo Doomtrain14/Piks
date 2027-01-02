@@ -106,6 +106,10 @@ jobs:
           with ZipFile(sys.argv[1]) as ipa:
               info = plistlib.loads(ipa.read(f"{app}/Info.plist"))
               share = plistlib.loads(ipa.read(f"{app}/PlugIns/PiksShareExtension.appex/Info.plist"))
+              for manifest in (f"{app}/PrivacyInfo.xcprivacy", f"{app}/PlugIns/PiksShareExtension.appex/PrivacyInfo.xcprivacy"):
+                  if manifest not in ipa.namelist():
+                      sys.exit(f"Missing privacy manifest: {manifest}")
+                  plistlib.loads(ipa.read(manifest))
 
           extension = share.get("NSExtension", {})
           if (extension.get("NSExtensionPointIdentifier") != "com.apple.share-services"
@@ -117,10 +121,6 @@ jobs:
           for bundle, plist in (("Piks.app", info), ("PiksShareExtension.appex", share)):
               if plist.get("CFBundleShortVersionString") != sys.argv[2]:
                   sys.exit(f"{bundle} does not have expected version {sys.argv[2]}")
-          for manifest in (f"{app}/PrivacyInfo.xcprivacy", f"{app}/PlugIns/PiksShareExtension.appex/PrivacyInfo.xcprivacy"):
-              if manifest not in ipa.namelist():
-                  sys.exit(f"Missing privacy manifest: {manifest}")
-              plistlib.loads(ipa.read(manifest))
           PY
 
       - name: Upload unsigned IPA artifact
