@@ -24,9 +24,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -119,6 +119,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -465,14 +466,26 @@ fun GalleryScreen(
             }
     }
 
+    var tileStartPaddingPx by remember { mutableIntStateOf(0) }
+
     fun hitTestMediaIndex(pos: Offset): Int? {
-        val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-            val left = info.offset.x.toFloat()
-            val top = info.offset.y.toFloat()
-            pos.x in left..(left + info.size.width) && pos.y in top..(top + info.size.height)
-        } ?: return null
-        val key = hit.key as? String ?: return null
-        return latestMediaIndexById[key]
+        val layoutInfo = gridState.layoutInfo
+        return resolveGridMediaIndexAt(
+            posX = pos.x,
+            posY = pos.y,
+            startContentPadding = tileStartPaddingPx,
+            beforeContentPadding = layoutInfo.beforeContentPadding,
+            visibleItems = layoutInfo.visibleItemsInfo.map {
+                GridItemHitBox(
+                    key = it.key,
+                    left = it.offset.x,
+                    top = it.offset.y,
+                    width = it.size.width,
+                    height = it.size.height,
+                )
+            },
+            mediaIndexById = latestMediaIndexById,
+        )
     }
 
     val edgeZonePx = with(density) { 64.dp.toPx() }
@@ -505,6 +518,7 @@ fun GalleryScreen(
                 gridDensity.columns >= 5 && gridSpacing == GridSpacing.WIDE -> 12.dp
                 else -> gridSpacing.dpValue.dp
             }
+            tileStartPaddingPx = with(density) { tileGap.roundToPx() }
             val tileWidthDp = ((paneWidth.value - tileGap.value * (gridColumns + 1)) / gridColumns.coerceAtLeast(1))
                 .coerceAtLeast(1f)
             LazyVerticalGrid(
@@ -552,67 +566,79 @@ fun GalleryScreen(
                             } while (changes.any { it.pressed })
                         }
                     }
-                    // Long-press + drag across tiles to smoothly select or deselect a range
+                    // Long-press + drag across tiles on Initial pass so child tile clickables never cancel the long press
                     .pointerInput(Unit) {
-                        var anchorIdx = -1
-                        var lastIdx = -1
-                        var baseSelection = emptySet<String>()
-                        var selecting = true
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { startOffset ->
-                                val idx = hitTestMediaIndex(startOffset) ?: return@detectDragGesturesAfterLongPress
-                                val ids = latestMediaIdOrder
-                                if (idx !in ids.indices) return@detectDragGesturesAfterLongPress
-                                val startId = ids[idx]
-                                anchorIdx = idx
-                                lastIdx = idx
-                                baseSelection = latestSelectedIds
-                                selecting = startId !in baseSelection
-                                longPressSelectionActive = true
-                                suppressTileClickUntilMs = SystemClock.uptimeMillis() + 450L
-                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                latestOnSetSelectedIds(
-                                    if (selecting) baseSelection + startId else baseSelection - startId,
-                                )
-                            },
-                            onDrag = { change, _ ->
-                                if (anchorIdx < 0) return@detectDragGesturesAfterLongPress
-                                change.consume()
-                                suppressTileClickUntilMs = SystemClock.uptimeMillis() + 450L
-                                val y = change.position.y
-                                dragAutoScrollDelta = when {
-                                    y < edgeZonePx -> -maxAutoScrollPx * ((edgeZonePx - y) / edgeZonePx).coerceIn(0.2f, 1f)
-                                    y > gridHeightPx - edgeZonePx -> maxAutoScrollPx * ((y - (gridHeightPx - edgeZonePx)) / edgeZonePx).coerceIn(0.2f, 1f)
-                                    else -> 0f
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val downPos = down.position
+                            if (hitTestMediaIndex(downPos) == null) return@awaitEachGesture
+                            val pointerId = down.id
+                            val slop = viewConfiguration.touchSlop
+
+                            // Wait for long-press timeout without cancelling on child down-consumption;
+                            // cancel only if finger lifts, moves past touchSlop (scroll), or a 2nd finger joins (pinch).
+                            val cancelledBeforeLongPress = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.changes.count { it.pressed } > 1) return@withTimeoutOrNull true
+                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: return@withTimeoutOrNull true
+                                    if (!change.pressed) return@withTimeoutOrNull true
+                                    if ((change.position - downPos).getDistance() > slop) return@withTimeoutOrNull true
                                 }
-                                val curIdx = hitTestMediaIndex(change.position) ?: return@detectDragGesturesAfterLongPress
-                                if (curIdx != lastIdx) {
-                                    lastIdx = curIdx
-                                    val ids = latestMediaIdOrder
-                                    val from = minOf(anchorIdx, curIdx).coerceIn(0, ids.lastIndex)
-                                    val to = maxOf(anchorIdx, curIdx).coerceIn(0, ids.lastIndex)
-                                    val rangeSet = ids.subList(from, to + 1).toSet()
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    latestOnSetSelectedIds(
-                                        if (selecting) baseSelection + rangeSet else baseSelection - rangeSet,
-                                    )
+                                true
+                            } ?: false
+
+                            if (cancelledBeforeLongPress) return@awaitEachGesture
+
+                            val anchorIdx = hitTestMediaIndex(downPos) ?: return@awaitEachGesture
+                            val ids = latestMediaIdOrder
+                            if (anchorIdx !in ids.indices) return@awaitEachGesture
+
+                            var lastIdx = anchorIdx
+                            val baseSelection = latestSelectedIds
+                            val startId = ids[anchorIdx]
+                            val selecting = startId !in baseSelection
+                            longPressSelectionActive = true
+                            suppressTileClickUntilMs = SystemClock.uptimeMillis() + 600L
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            latestOnSetSelectedIds(
+                                if (selecting) baseSelection + startId else baseSelection - startId,
+                            )
+
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                    val change = event.changes.firstOrNull { it.id == pointerId }
+                                    if (change == null || !change.pressed) break
+                                    suppressTileClickUntilMs = SystemClock.uptimeMillis() + 450L
+                                    val y = change.position.y
+                                    dragAutoScrollDelta = when {
+                                        y < edgeZonePx -> -maxAutoScrollPx * ((edgeZonePx - y) / edgeZonePx).coerceIn(0.2f, 1f)
+                                        y > gridHeightPx - edgeZonePx -> maxAutoScrollPx * ((y - (gridHeightPx - edgeZonePx)) / edgeZonePx).coerceIn(0.2f, 1f)
+                                        else -> 0f
+                                    }
+                                    val curIdx = hitTestMediaIndex(change.position) ?: continue
+                                    if (curIdx != lastIdx) {
+                                        lastIdx = curIdx
+                                        val curIds = latestMediaIdOrder
+                                        if (curIds.isNotEmpty()) {
+                                            val from = minOf(anchorIdx, curIdx).coerceIn(0, curIds.lastIndex)
+                                            val to = maxOf(anchorIdx, curIdx).coerceIn(0, curIds.lastIndex)
+                                            val rangeSet = curIds.subList(from, to + 1).toSet()
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            latestOnSetSelectedIds(
+                                                if (selecting) baseSelection + rangeSet else baseSelection - rangeSet,
+                                            )
+                                        }
+                                    }
                                 }
-                            },
-                            onDragEnd = {
-                                anchorIdx = -1
-                                lastIdx = -1
+                            } finally {
                                 dragAutoScrollDelta = 0f
                                 longPressSelectionActive = false
                                 suppressTileClickUntilMs = SystemClock.uptimeMillis() + 350L
-                            },
-                            onDragCancel = {
-                                anchorIdx = -1
-                                lastIdx = -1
-                                dragAutoScrollDelta = 0f
-                                longPressSelectionActive = false
-                                suppressTileClickUntilMs = SystemClock.uptimeMillis() + 350L
-                            },
-                        )
+                            }
+                        }
                     },
             ) {
                 // Clean full-width edge-to-edge smart album header (Recently Uploaded / Favorites inside Albums tab)
@@ -3229,4 +3255,36 @@ private fun AlbumHeaderChip(
             }
         }
     }
+}
+
+internal data class GridItemHitBox(
+    val key: Any,
+    val left: Int,
+    val top: Int,
+    val width: Int,
+    val height: Int,
+)
+
+/**
+ * Maps a pointer coordinate in `LazyVerticalGrid` space onto a media index,
+ * compensating for `contentPadding` (`beforeContentPadding` + start padding)
+ * which is NOT included in `LazyGridItemInfo.offset`.
+ */
+internal fun resolveGridMediaIndexAt(
+    posX: Float,
+    posY: Float,
+    startContentPadding: Int,
+    beforeContentPadding: Int,
+    visibleItems: List<GridItemHitBox>,
+    mediaIndexById: Map<String, Int>,
+): Int? {
+    val contentX = posX - startContentPadding
+    val contentY = posY - beforeContentPadding
+    val hit = visibleItems.firstOrNull { info ->
+        val left = info.left.toFloat()
+        val top = info.top.toFloat()
+        contentX in left..(left + info.width) && contentY in top..(top + info.height)
+    } ?: return null
+    val key = hit.key as? String ?: return null
+    return mediaIndexById[key]
 }
