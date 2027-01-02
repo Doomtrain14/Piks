@@ -14,7 +14,7 @@ defaults:
 jobs:
   capture:
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -192,29 +192,31 @@ jobs:
               dev_dir = os.path.join(OUT_ROOT, label)
               os.makedirs(dev_dir, exist_ok=True)
 
-              run(["xcrun", "simctl", "boot", udid], check=False, timeout=60)
+              run(["xcrun", "simctl", "boot", udid], check=False, timeout=90)
               try:
-                  run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=False, timeout=120)
+                  run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=False, timeout=180)
               except subprocess.TimeoutExpired:
                   print(f"Warn: bootstatus timed out for {label}; proceeding after settle", flush=True)
               time.sleep(3.0)
-              run([
-                  "xcrun", "simctl", "status_bar", udid, "override",
-                  "--time", "9:41",
-                  "--dataNetwork", "wifi",
-                  "--wifiMode", "active",
-                  "--wifiBars", "3",
-                  "--cellularMode", "active",
-                  "--cellularBars", "4",
-                  "--batteryState", "charged",
-                  "--batteryLevel", "100",
-              ], check=False, timeout=30)
+              try:
+                  run([
+                      "xcrun", "simctl", "status_bar", udid, "override",
+                      "--time", "9:41",
+                      "--dataNetwork", "wifi",
+                      "--wifiMode", "active",
+                      "--wifiBars", "3",
+                      "--cellularMode", "active",
+                      "--cellularBars", "4",
+                      "--batteryState", "charged",
+                      "--batteryLevel", "100",
+                  ], check=False, timeout=120)
+              except subprocess.TimeoutExpired:
+                  print(f"Warn: status_bar override timed out for {label}; continuing", flush=True)
 
-              run(["xcrun", "simctl", "uninstall", udid, BUNDLE_ID], check=False, timeout=45)
-              run(["xcrun", "simctl", "install", udid, APP_PATH], timeout=90)
+              run(["xcrun", "simctl", "install", udid, APP_PATH], timeout=300)
 
               # Stage demo media into the installed app's Documents/demo_media folder
-              data_dir = run_out(["xcrun", "simctl", "get_app_container", udid, BUNDLE_ID, "data"], timeout=30).strip()
+              data_dir = run_out(["xcrun", "simctl", "get_app_container", udid, BUNDLE_ID, "data"], timeout=60).strip()
               dst_media = os.path.join(data_dir, "Documents", "demo_media")
               if os.path.exists(dst_media):
                   shutil.rmtree(dst_media)
@@ -278,6 +280,7 @@ jobs:
           PY
 
       - name: Upload raw simulator captures
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: piks-ios-raw-captures
